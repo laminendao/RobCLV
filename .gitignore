@@ -1,0 +1,17 @@
+# R
+.Rhistory
+.RData
+.Rproj.user/
+*.Rproj
+# Sorties de knit
+simulations/*.html
+simulations/*_cache/
+simulations/*_files/
+# Sorties régénérables de la campagne
+simulations/resultats/images/
+simulations/resultats/tables/
+simulations/resultats/resultats_nouveaux.rds
+# macOS
+.DS_Store
+# Notes internes
+TODO_publication.md
