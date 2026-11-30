@@ -1,0 +1,182 @@
+```{r}
+#| label: root
+#| include: false
+if (interactive()) setwd(here::here())          # exécution dans le notebook
+knitr::opts_knit$set(root.dir = here::here())   # rendu du document
+```
+
+```{r}
+#| label: setup
+#| include: false
+source("setup.R")
+```
+
+```{r}
+#| label: octane-data
+library(rrcov)
+library(ggplot2)
+library(patchwork)
+
+data(octane)
+X_full    <- as.matrix(octane[, -1])      # 39 x 226 (on retire y)
+lambda_nm <- seq(1102, 1552, by = 2)
+colnames(X_full) <- paste0("nm", lambda_nm)
+
+alcool  <- c(25, 26, 36:39)               # outliers connus
+X_clean <- X_full[-alcool, ]              # 33 x 226
+
+dir.create("application/images", recursive = TRUE, showWarnings = FALSE)
+```
+
+```{r}
+#| label: octane-cor
+#| fig-width: 13
+#| fig-height: 5.5
+cor_long <- function(R, nom) {
+  data.frame(l1 = rep(lambda_nm, times = length(lambda_nm)),
+             l2 = rep(lambda_nm, each  = length(lambda_nm)),
+             val = as.vector(R), panel = nom)
+}
+R_full  <- cor(X_full)
+R_clean <- cor(X_clean)
+
+d <- rbind(cor_long(R_full,  "With outliers (n = 39)"),
+           cor_long(R_clean, "Without outliers (n = 33)"))
+d$panel <- factor(d$panel, levels = unique(d$panel))
+
+p_cor <- ggplot(d, aes(l1, l2, fill = val)) +
+  geom_raster() +
+  facet_wrap(~ panel) +
+  scale_fill_gradient2(low = "#2166AC", mid = "white", high = "#B2182B",
+                       limits = c(-1, 1), name = "r") +
+  coord_equal(expand = FALSE) +
+  labs(x = "Wavelength (nm)", y = "Wavelength (nm)")
+
+p_diff <- ggplot(cor_long(abs(R_full - R_clean), "diff"), aes(l1, l2, fill = val)) +
+  geom_raster() +
+  scale_fill_viridis_c(option = "magma", direction = -1,
+                       breaks = c(0, 0.5, 1), name = "|Δr|") +
+  coord_equal(expand = FALSE) +
+  labs(title = "Absolute difference", x = "Wavelength (nm)", y = NULL)
+
+fig_cor <- (p_cor | p_diff) + plot_layout(widths = c(2, 1)) &
+  theme_minimal(base_size = 12) & theme(legend.position = "bottom")
+fig_cor
+
+# résumé chiffré
+c(max_diff = max(abs(R_full - R_clean)),
+  part_sup_0.3 = mean(abs(R_full - R_clean) > 0.3))
+```
+
+```{r}
+#| label: octane-clv-classique
+#| fig-width: 12
+#| fig-height: 4
+library(aricode)
+
+# affichage dans le Rmd puis enregistrement
+show_plot <- function(p, file, width = 12, height = 4) {
+  print(p)
+  dir.create("application/images", recursive = TRUE, showWarnings = FALSE)
+  ggsave(file.path("application/images", file), p,
+         width = width, height = height, dpi = 300, bg = "white")
+  invisible(p)
+}
+
+# CLV classique (CAH + consolidation), sans graphes automatiques
+res_clean <- ClustVarLV::CLV(X_clean, method = "directional",
+                             sX = TRUE, graph = FALSE)
+res_full  <- ClustVarLV::CLV(X_full,  method = "directional",
+                             sX = TRUE, graph = FALSE)
+
+# critère CLV directionnel : somme des 1res valeurs propres intra-groupe
+crit_clv <- function(X, p) {
+  sum(sapply(split(seq_len(ncol(X)), p), function(j) {
+    if (length(j) == 1) return(1)
+    eigen(cor(X[, j]), only.values = TRUE)$values[1]
+  }))
+}
+
+Kmax <- 10
+crit_k <- function(X, res) {
+  sapply(1:Kmax, function(k) crit_clv(X, ClustVarLV::get_partition(res, K = k)))
+}
+crit <- rbind(
+  data.frame(K = 1:Kmax, data = "Without outliers (n = 33)",
+             crit = crit_k(X_clean, res_clean)),
+  data.frame(K = 1:Kmax, data = "With outliers (n = 39)",
+             crit = crit_k(X_full, res_full))
+)
+
+p_crit <- ggplot(crit, aes(K, crit, colour = data)) +
+  geom_line(linewidth = 0.7) +
+  geom_point(size = 2) +
+  scale_x_continuous(breaks = 1:Kmax) +
+  labs(x = "Number of clusters K", y = "CLV criterion", colour = NULL) +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "bottom")
+show_plot(p_crit, "octane_clv_crit.png", width = 8, height = 4)
+
+# partitions à K fixé
+K <- 4   # à ajuster d'après la courbe du critère
+
+relabel <- function(p) match(p, order(tapply(lambda_nm, p, mean)))
+parts <- list(
+  "CLV, without outliers (ref.)" =
+    relabel(ClustVarLV::get_partition(res_clean, K = K)),
+  "CLV, with outliers" =
+    relabel(ClustVarLV::get_partition(res_full, K = K))
+)
+ari_clv <- ARI(parts[[1]], parts[[2]])
+
+bandes <- do.call(rbind, lapply(names(parts), function(m) {
+  data.frame(lambda  = lambda_nm,
+             cluster = factor(parts[[m]]),
+             methode = m)
+}))
+bandes$methode <- factor(bandes$methode, levels = rev(names(parts)))
+
+p_bandes <- ggplot(bandes, aes(lambda, methode, fill = cluster)) +
+  geom_tile(height = 0.8) +
+  scale_fill_brewer(palette = "Set2", name = "Cluster") +
+  scale_x_continuous(expand = c(0, 0)) +
+  labs(x = "Wavelength (nm)", y = NULL,
+       subtitle = sprintf("K = %d, ARI vs reference = %.2f", K, ari_clv)) +
+  theme_minimal(base_size = 12) +
+  theme(panel.grid = element_blank(), legend.position = "bottom")
+show_plot(p_bandes, "octane_clv_bandes.png", width = 12, height = 3)
+```
+
+```{r}
+# toutes les fonctions chargées dans la session
+lsf.str()
+
+# seulement celles qui parlent de CLV / robuste
+grep("clv|rob|hubert", lsf.str(), ignore.case = TRUE, value = TRUE)
+```
+
+```{r}
+#| label: octane-fits
+K <- 4
+
+# --- CLV classique
+fit_clv <- function(X, K) {
+  res <- ClustVarLV::CLV(X, method = "directional", sX = TRUE, graph = FALSE)
+  ClustVarLV::get_partition(res, K = K)
+}
+
+# --- RobCLV : À ADAPTER à ta fonction (doit renvoyer un vecteur de groupes, longueur p)
+fit_robclv <- function(X, K) {
+  res <- ROBCLV_FONCTION(X, K = K)   # <- ton appel ici
+  res$clusters                        # <- le bon champ ici
+}
+
+relabel <- function(p) match(p, order(tapply(lambda_nm, p, mean)))
+
+parts <- list(
+  "RobCLV, clean (n = 33)"   = relabel(fit_robclv(X_clean, K)),
+  "RobCLV, outliers (n = 39)" = relabel(fit_robclv(X_full,  K)),
+  "CLV, clean (n = 33)"      = relabel(fit_clv(X_clean, K)),
+  "CLV, outliers (n = 39)"   = relabel(fit_clv(X_full,  K))
+)
+```
