@@ -1,37 +1,124 @@
-```{r}
-#| label: root
-#| include: false
-if (interactive()) setwd(here::here())          # exécution dans le notebook
-knitr::opts_knit$set(root.dir = here::here())   # rendu du document
+---
+title: "Octane : RobCLV vs CLV, avec et sans outliers"
+output:
+  html_document:
+    toc: true
+---
+
+```{r root, include=FALSE}
+# tous les chunks s'exécutent depuis la racine du dépôt RobCLV/
+knitr::opts_knit$set(root.dir = here::here())
 ```
 
-```{r}
-#| label: setup
-#| include: false
-source("setup.R")
-```
-
-```{r}
-#| label: octane-data
+```{r setup, include=FALSE}
+source(here::here("setup.R"), chdir = TRUE)
 library(rrcov)
 library(ggplot2)
 library(patchwork)
+library(aricode)
 
+# affichage dans le Rmd puis enregistrement (chemin absolu, indépendant du wd)
+show_plot <- function(p, file, width = 12, height = 4) {
+  print(p)
+  dir_img <- here::here("application", "images")
+  dir.create(dir_img, recursive = TRUE, showWarnings = FALSE)
+  ggsave(file.path(dir_img, file), p,
+         width = width, height = height, dpi = 300, bg = "white")
+  invisible(p)
+}
+```
+
+```{r parametres}
+K      <- 3                 # nombre de groupes retenu (CAH Ward, cf. plus bas)
+K_ref  <- K                 # copie utilisée dans les subset()
+K_grid <- 2:8               # grille pour la sensibilité à K
+P      <- params_defaut()   # alpha = 0.80, nstart_clv = 20, iter_max = 20
+```
+
+# Corrections testées (activables par options)
+
+Deux défauts identifiés sur octane, testés sans modifier les fichiers du dépôt :
+
+1. `init_robust_partition()` : le garde-fou `sum(ok) < max(10, ncol(X) %/% 2)` désactive
+   l'initialisation robuste dès que p > 2n. Option `robclv.init` : `"p"` (origine) ou `"n"` (seuil sur n).
+2. Poids `w = min(1, 1/ratio)` : la contribution d'un outlier aux corrélations croît comme ratio.
+   Option `robclv.puissance` : 1 (origine) ou 2 (`w = min(1, 1/ratio)^2`, influence bornée).
+
+```{r corrections}
+# versions d'origine
+init_orig       <- init_robust_partition
+poids_glob_orig <- poids_robpca_global
+
+# 1. initialisation : seuil sur p (origine) ou sur n (corrigé)
+init_robust_partition <- function(X, K, alpha = 0.80,
+                                  dist_poids = c("both", "od", "sd")) {
+  dist_poids <- match.arg(dist_poids)
+  if (getOption("robclv.init", "p") == "p")
+    return(init_orig(X, K, alpha = alpha, dist_poids = dist_poids))
+  tryCatch({
+    n     <- nrow(X)
+    k_pca <- max(2L, min(K + 1L, 10L, ncol(X) - 1L, n - 1L))
+    pc    <- rrcov::PcaHubert(X, k = k_pca, scale = FALSE, alpha = alpha)
+    ok <- switch(dist_poids,
+                 both = (pc@od <= pc@cutoff.od) & (pc@sd <= pc@cutoff.sd),
+                 od   = (pc@od <= pc@cutoff.od),
+                 sd   = (pc@sd <= pc@cutoff.sd))
+    if (sum(ok) < max(10L, n %/% 2L)) ok <- rep(TRUE, n)   # seuil sur n
+    D <- stats::as.dist(1 - abs(stats::cor(X[ok, , drop = FALSE])))
+    g <- stats::cutree(stats::hclust(D, method = "ward.D2"), k = K)
+    if (length(unique(g)) < K) return(NULL)
+    as.integer(g)
+  }, error = function(e) NULL)
+}
+
+# 2a. poids locaux (RobCLV) : puissance appliquée dans consol_calcul_base()
+txt <- deparse(consol_calcul_base)
+pat <- "pmin\\(1, 1 ?/ ?ratio\\)"
+stopifnot(sum(grepl(pat, txt)) == 1)        # une seule occurrence attendue
+env_ccb <- environment(consol_calcul_base)
+consol_calcul_base <- eval(parse(text = sub(
+  pat, "pmin(1, 1/ratio)^getOption(\"robclv.puissance\", 1)", txt)))
+environment(consol_calcul_base) <- env_ccb
+rm(txt, pat, env_ccb)
+
+# 2b. poids globaux (RobCLV-global)
+poids_robpca_global <- function(...) {
+  poids_glob_orig(...)^getOption("robclv.puissance", 1)
+}
+
+# exécuter une expression sous une configuration donnée
+with_config <- function(init = "p", puiss = 1, expr) {
+  old <- options(robclv.init = init, robclv.puissance = puiss)
+  on.exit(options(old))
+  expr
+}
+
+# configuration par défaut : comportement d'origine du dépôt
+options(robclv.init = "p", robclv.puissance = 1)
+
+configs <- data.frame(
+  config = c("Original", "Init fixed", "Bounded weights", "Both fixes"),
+  init   = c("p", "n", "p", "n"),
+  puiss  = c(1, 1, 2, 2),
+  stringsAsFactors = FALSE)
+configs$config <- factor(configs$config, levels = configs$config)
+```
+
+# Données
+
+```{r octane-data}
 data(octane)
 X_full    <- as.matrix(octane[, -1])      # 39 x 226 (on retire y)
 lambda_nm <- seq(1102, 1552, by = 2)
 colnames(X_full) <- paste0("nm", lambda_nm)
 
-alcool  <- c(25, 26, 36:39)               # outliers connus
+alcool  <- c(25, 26, 36:39)               # outliers connus (alcool ajouté)
 X_clean <- X_full[-alcool, ]              # 33 x 226
-
-dir.create("application/images", recursive = TRUE, showWarnings = FALSE)
 ```
 
-```{r}
-#| label: octane-cor
-#| fig-width: 13
-#| fig-height: 5.5
+# Effet des outliers sur les corrélations
+
+```{r octane-cor, fig.width=13, fig.height=5.5}
 cor_long <- function(R, nom) {
   data.frame(l1 = rep(lambda_nm, times = length(lambda_nm)),
              l2 = rep(lambda_nm, each  = length(lambda_nm)),
@@ -52,7 +139,8 @@ p_cor <- ggplot(d, aes(l1, l2, fill = val)) +
   coord_equal(expand = FALSE) +
   labs(x = "Wavelength (nm)", y = "Wavelength (nm)")
 
-p_diff <- ggplot(cor_long(abs(R_full - R_clean), "diff"), aes(l1, l2, fill = val)) +
+p_diff <- ggplot(cor_long(abs(R_full - R_clean), "diff"),
+                 aes(l1, l2, fill = val)) +
   geom_raster() +
   scale_fill_viridis_c(option = "magma", direction = -1,
                        breaks = c(0, 0.5, 1), name = "|Δr|") +
@@ -61,122 +149,416 @@ p_diff <- ggplot(cor_long(abs(R_full - R_clean), "diff"), aes(l1, l2, fill = val
 
 fig_cor <- (p_cor | p_diff) + plot_layout(widths = c(2, 1)) &
   theme_minimal(base_size = 12) & theme(legend.position = "bottom")
-fig_cor
+show_plot(fig_cor, "octane_cor.png", width = 13, height = 5.5)
 
 # résumé chiffré
-c(max_diff = max(abs(R_full - R_clean)),
+c(max_diff     = max(abs(R_full - R_clean)),
   part_sup_0.3 = mean(abs(R_full - R_clean) > 0.3))
 ```
 
-```{r}
-#| label: octane-clv-classique
-#| fig-width: 12
-#| fig-height: 4
-library(aricode)
+# Choix de K : CAH sur les variables
 
-# affichage dans le Rmd puis enregistrement
-show_plot <- function(p, file, width = 12, height = 4) {
-  print(p)
-  dir.create("application/images", recursive = TRUE, showWarnings = FALSE)
-  ggsave(file.path("application/images", file), p,
-         width = width, height = height, dpi = 300, bg = "white")
-  invisible(p)
+```{r octane-cah, fig.width=12, fig.height=5}
+# distance entre variables : sqrt(2(1 - |r|)), euclidienne entre variables
+# standardisées (au signe près), donc compatible avec Ward
+dist_var <- function(X) as.dist(sqrt(2 * (1 - abs(cor(X)))))
+
+cah_clean <- hclust(dist_var(X_clean), method = "ward.D2")
+cah_full  <- hclust(dist_var(X_full),  method = "ward.D2")
+
+par(mfrow = c(1, 2))
+plot(cah_clean, labels = FALSE, hang = -1, xlab = "", sub = "",
+     main = "Without outliers (n = 33)")
+rect.hclust(cah_clean, k = K, border = "#E69F00")
+plot(cah_full, labels = FALSE, hang = -1, xlab = "", sub = "",
+     main = "With outliers (n = 39)")
+rect.hclust(cah_full, k = K, border = "#E69F00")
+par(mfrow = c(1, 1))
+```
+
+```{r octane-cah-tailles}
+# taille des groupes à K
+list(clean = table(cutree(cah_clean, K)),
+     full  = table(cutree(cah_full,  K)))
+```
+
+```{r octane-cah-sauts, fig.width=8, fig.height=4}
+# hauteurs des dernières fusions : un grand saut entre K et K+1 suggère K
+sauts <- data.frame(K = 1:10, hauteur = rev(cah_clean$height)[1:10])
+p_sauts <- ggplot(sauts, aes(K, hauteur)) +
+  geom_col(fill = "grey60", width = 0.6) +
+  scale_x_continuous(breaks = 1:10) +
+  labs(x = "Number of clusters K", y = "Merge height (Ward)",
+       subtitle = "Without outliers: height of the merge that goes from K to K - 1") +
+  theme_minimal(base_size = 12)
+show_plot(p_sauts, "octane_cah_sauts.png", width = 8, height = 4)
+```
+
+# Partitions : RobCLV et CLV, propre vs outliers (version d'origine)
+
+```{r octane-fits}
+# même aiguillage que les simulations du papier
+fit <- function(id, X, k) {
+  set.seed(123)
+  run_methode(id, X, k, P)$part
+}
+fit_clv    <- function(X, k) fit("clv",    X, k)
+fit_robclv <- function(X, k) fit("robclv", X, k)
+
+# une méthode qui plante ne bloque pas les autres
+fit_safe <- function(id, X, k) {
+  tryCatch(fit(id, X, k), error = function(e) {
+    message(sprintf("%s, K = %d : %s", id, k, conditionMessage(e))); NULL
+  })
 }
 
-# CLV classique (CAH + consolidation), sans graphes automatiques
-res_clean <- ClustVarLV::CLV(X_clean, method = "directional",
-                             sX = TRUE, graph = FALSE)
-res_full  <- ClustVarLV::CLV(X_full,  method = "directional",
-                             sX = TRUE, graph = FALSE)
+# renumérotation des groupes par longueur d'onde moyenne (couleurs comparables)
+relabel <- function(p) match(p, order(tapply(lambda_nm, p, mean)))
 
-# critère CLV directionnel : somme des 1res valeurs propres intra-groupe
-crit_clv <- function(X, p) {
-  sum(sapply(split(seq_len(ncol(X)), p), function(j) {
-    if (length(j) == 1) return(1)
-    eigen(cor(X[, j]), only.values = TRUE)$values[1]
-  }))
-}
-
-Kmax <- 10
-crit_k <- function(X, res) {
-  sapply(1:Kmax, function(k) crit_clv(X, ClustVarLV::get_partition(res, K = k)))
-}
-crit <- rbind(
-  data.frame(K = 1:Kmax, data = "Without outliers (n = 33)",
-             crit = crit_k(X_clean, res_clean)),
-  data.frame(K = 1:Kmax, data = "With outliers (n = 39)",
-             crit = crit_k(X_full, res_full))
+parts <- list(
+  "RobCLV, clean (n = 33)"    = relabel(fit_robclv(X_clean, K)),
+  "RobCLV, outliers (n = 39)" = relabel(fit_robclv(X_full,  K)),
+  "CLV, clean (n = 33)"       = relabel(fit_clv(X_clean, K)),
+  "CLV, outliers (n = 39)"    = relabel(fit_clv(X_full,  K))
 )
+```
 
-p_crit <- ggplot(crit, aes(K, crit, colour = data)) +
+## ARI, NMI, AMI
+
+```{r octane-scores}
+# effet des outliers, par méthode
+scores <- data.frame(
+  methode = c("RobCLV", "CLV"),
+  ARI = c(ARI(parts[[1]], parts[[2]]), ARI(parts[[3]], parts[[4]])),
+  NMI = c(NMI(parts[[1]], parts[[2]]), NMI(parts[[3]], parts[[4]])),
+  AMI = c(AMI(parts[[1]], parts[[2]]), AMI(parts[[3]], parts[[4]]))
+)
+knitr::kable(scores, digits = 3,
+             caption = sprintf("Clean vs contaminated partition, K = %d", K))
+
+# tableau croisé complet (ARI sous la diagonale, NMI au-dessus)
+m <- length(parts)
+tab <- matrix(1, m, m, dimnames = list(names(parts), names(parts)))
+for (i in 1:m) for (j in 1:m) if (i != j) {
+  tab[i, j] <- if (i > j) ARI(parts[[i]], parts[[j]]) else NMI(parts[[i]], parts[[j]])
+}
+knitr::kable(tab, digits = 3,
+             caption = "Pairwise agreement: ARI (lower), NMI (upper)")
+```
+
+## Partitions le long du spectre
+
+```{r octane-bandes, fig.width=12, fig.height=4}
+plot_bandes <- function(parts, titre, file) {
+  bandes <- do.call(rbind, lapply(names(parts), function(nm) {
+    data.frame(lambda = lambda_nm, cluster = factor(parts[[nm]]), methode = nm)
+  }))
+  bandes$methode <- factor(bandes$methode, levels = rev(names(parts)))
+  p <- ggplot(bandes, aes(lambda, methode, fill = cluster)) +
+    geom_tile(height = 0.8) +
+    scale_fill_brewer(palette = "Set2", name = "Cluster") +
+    scale_x_continuous(expand = c(0, 0)) +
+    labs(x = "Wavelength (nm)", y = NULL, subtitle = titre) +
+    theme_minimal(base_size = 12) +
+    theme(panel.grid = element_blank(), legend.position = "bottom")
+  show_plot(p, file, width = 12, height = 4)
+}
+plot_bandes(parts, sprintf("K = %d, original RobCLV", K), "octane_bandes.png")
+```
+
+# Toutes les méthodes, sensibilité à K (version d'origine)
+
+```{r octane-toutes-methodes, fig.width=11, fig.height=4.5}
+ids <- c("clv", "clv_rangs", "clv_huber",
+         "robclv", "robclv_od", "robclv_sd", "robclv_global",
+         "cellpca_local")
+
+grille <- expand.grid(id = ids, K = K_grid, stringsAsFactors = FALSE)
+res_all <- do.call(rbind, lapply(seq_len(nrow(grille)), function(i) {
+  id <- grille$id[i]; k <- grille$K[i]
+  pc <- fit_safe(id, X_clean, k); pf <- fit_safe(id, X_full, k)
+  if (is.null(pc) || is.null(pf)) return(NULL)
+  data.frame(id = id, K = k, ARI = ARI(pc, pf), AMI = AMI(pc, pf))
+}))
+
+# libellés et couleurs du papier
+lab_methode <- function(id) METHODES_INFO$label[match(id, METHODES_INFO$id)]
+res_all$methode <- factor(lab_methode(res_all$id), levels = lab_methode(ids))
+coul <- setNames(METHODES_INFO$couleur, METHODES_INFO$label)
+
+res_long <- rbind(
+  data.frame(res_all[, c("methode", "K")], metrique = "ARI", valeur = res_all$ARI),
+  data.frame(res_all[, c("methode", "K")], metrique = "AMI", valeur = res_all$AMI))
+
+p_all <- ggplot(res_long, aes(K, valeur, colour = methode)) +
+  geom_vline(xintercept = K, linetype = "dotted", colour = "grey50") +
   geom_line(linewidth = 0.7) +
-  geom_point(size = 2) +
-  scale_x_continuous(breaks = 1:Kmax) +
-  labs(x = "Number of clusters K", y = "CLV criterion", colour = NULL) +
+  geom_point(size = 1.8) +
+  facet_wrap(~ metrique) +
+  scale_colour_manual(values = coul, name = NULL) +
+  scale_x_continuous(breaks = K_grid) +
+  coord_cartesian(ylim = c(0, 1)) +
+  labs(x = "Number of clusters K", y = "Clean vs contaminated") +
   theme_minimal(base_size = 12) +
   theme(legend.position = "bottom")
-show_plot(p_crit, "octane_clv_crit.png", width = 8, height = 4)
+show_plot(p_all, "octane_toutes_methodes.png", width = 11, height = 4.5)
 
-# partitions à K fixé
-K <- 4   # à ajuster d'après la courbe du critère
+knitr::kable(subset(res_all, K == K_ref)[, c("methode", "ARI", "AMI")],
+             digits = 3, row.names = FALSE,
+             caption = sprintf("Clean vs contaminated, K = %d", K_ref))
+```
 
-relabel <- function(p) match(p, order(tapply(lambda_nm, p, mean)))
-parts <- list(
-  "CLV, without outliers (ref.)" =
-    relabel(ClustVarLV::get_partition(res_clean, K = K)),
-  "CLV, with outliers" =
-    relabel(ClustVarLV::get_partition(res_full, K = K))
-)
-ari_clv <- ARI(parts[[1]], parts[[2]])
+# Diagnostic
 
-bandes <- do.call(rbind, lapply(names(parts), function(m) {
-  data.frame(lambda  = lambda_nm,
-             cluster = factor(parts[[m]]),
-             methode = m)
+## Poids globaux
+
+```{r octane-diag}
+# poids ROBPCA globaux : les 6 échantillons à alcool sont-ils sous-pondérés ?
+r_glob <- run_methode("robclv_global", X_full, K, P)
+poids <- data.frame(obs = 1:nrow(X_full), poids = round(r_glob$poids, 3),
+                    alcool = 1:nrow(X_full) %in% alcool)
+knitr::kable(poids[order(poids$poids), ][1:10, ], row.names = FALSE,
+             caption = "10 smallest global ROBPCA weights")
+```
+
+## Initialisation et oracle
+
+```{r octane-diag-rejet}
+# observations rejetées (w < 1), indices dans chaque jeu
+w_clean <- poids_robpca_global(scale(X_clean), K, alpha = P$alpha)
+w_full  <- poids_robpca_global(scale(X_full),  K, alpha = P$alpha)
+list(rejetes_clean = which(w_clean < 1 - 1e-8),   # indices dans les 33
+     rejetes_full  = which(w_full  < 1 - 1e-8))   # indices dans les 39
+
+# accord des initialisations 33 vs 39, version d'origine puis corrigée
+ari_init <- sapply(c(p = "p", n = "n"), function(s) with_config(init = s, expr = {
+  set.seed(123); i33 <- init_robust_partition(scale(X_clean), K, alpha = P$alpha)
+  set.seed(123); i39 <- init_robust_partition(scale(X_full),  K, alpha = P$alpha)
+  ARI(i33, i39)
 }))
-bandes$methode <- factor(bandes$methode, levels = rev(names(parts)))
+ari_init   # p = seuil d'origine, n = seuil corrigé
 
-p_bandes <- ggplot(bandes, aes(lambda, methode, fill = cluster)) +
-  geom_tile(height = 0.8) +
-  scale_fill_brewer(palette = "Set2", name = "Cluster") +
-  scale_x_continuous(expand = c(0, 0)) +
-  labs(x = "Wavelength (nm)", y = NULL,
-       subtitle = sprintf("K = %d, ARI vs reference = %.2f", K, ari_clv)) +
-  theme_minimal(base_size = 12) +
-  theme(panel.grid = element_blank(), legend.position = "bottom")
-show_plot(p_bandes, "octane_clv_bandes.png", width = 12, height = 3)
+# oracle : CLV classique sur exactement les observations gardées
+garde <- which(w_full >= 1 - 1e-8)
+c(ARI_oracle = ARI(fit("clv", X_clean, K), fit("clv", X_full[garde, ], K)))
 ```
 
-```{r}
-# toutes les fonctions chargées dans la session
-lsf.str()
+## Poids locaux (RobCLV) vs poids globaux
 
-# seulement celles qui parlent de CLV / robuste
-grep("clv|rob|hubert", lsf.str(), ignore.case = TRUE, value = TRUE)
+```{r octane-diag-local}
+# poids de chaque échantillon dans chaque groupe de l'initialisation (corrigée),
+# avec la ROBPCA locale de RobCLV (k = 1 par groupe), comparés aux poids globaux
+Xs_full <- scale(X_full)
+g0 <- with_config(init = "n", expr = init_robust_partition(Xs_full, K, alpha = P$alpha))
+w_loc <- sapply(seq_len(K), function(k)
+  consol_calcul_base(1, Xs_full, which(g0 == k), robust = TRUE,
+                     alpha = P$alpha, dist_poids = "both")$wt)
+colnames(w_loc) <- sprintf("local, cluster %d (p = %d)", 1:K, as.vector(table(g0)))
+w_cmp <- data.frame(obs = 1:nrow(X_full), alcool = 1:nrow(X_full) %in% alcool,
+                    global = poids_glob_orig(Xs_full, K, alpha = P$alpha),
+                    w_loc, check.names = FALSE)
+knitr::kable(subset(w_cmp, alcool | global < 1 - 1e-8), digits = 2, row.names = FALSE,
+             caption = "Weights of the alcohol samples (and other flagged samples)")
 ```
 
-```{r}
-#| label: octane-fits
-K <- 4
+## Fonction de poids (RobCLV-global, init corrigée)
 
-# --- CLV classique
-fit_clv <- function(X, K) {
-  res <- ClustVarLV::CLV(X, method = "directional", sX = TRUE, graph = FALSE)
-  ClustVarLV::get_partition(res, K = K)
-}
+```{r octane-fonction-poids}
+# RobCLV-global avec une fonction de poids explicite, tout le reste identique
+robclv_global_f <- function(X, K, f) with_config(init = "n", puiss = 1, expr = {
+  Xs <- scale(as.matrix(X))
+  set.seed(123)
+  init <- init_robust_partition(Xs, K, alpha = P$alpha, dist_poids = "both")
+  w  <- f(poids_robpca_global(Xs, K, alpha = P$alpha, dist_poids = "both"))
+  tr <- transformer_pondere(Xs, w)
+  clv_moments_ponderes(tr$Xt, tr$sw, K, init, iter_max = P$iter_max)$part
+})
 
-# --- RobCLV : À ADAPTER à ta fonction (doit renvoyer un vecteur de groupes, longueur p)
-fit_robclv <- function(X, K) {
-  res <- ROBCLV_FONCTION(X, K = K)   # <- ton appel ici
-  res$clusters                        # <- le bon champ ici
-}
-
-relabel <- function(p) match(p, order(tapply(lambda_nm, p, mean)))
-
-parts <- list(
-  "RobCLV, clean (n = 33)"   = relabel(fit_robclv(X_clean, K)),
-  "RobCLV, outliers (n = 39)" = relabel(fit_robclv(X_full,  K)),
-  "CLV, clean (n = 33)"      = relabel(fit_clv(X_clean, K)),
-  "CLV, outliers (n = 39)"   = relabel(fit_clv(X_full,  K))
+fonctions <- list(
+  "w = 1/ratio (original)" = function(w) w,
+  "w = 1/ratio^2"          = function(w) w^2,
+  "hard rejection"         = function(w) as.numeric(w >= 1 - 1e-8)
 )
+
+res_f <- do.call(rbind, lapply(names(fonctions), function(nm) {
+  f <- fonctions[[nm]]
+  do.call(rbind, lapply(K_grid, function(k) {
+    p33 <- robclv_global_f(X_clean, k, f); p39 <- robclv_global_f(X_full, k, f)
+    data.frame(poids = nm, K = k, ARI = ARI(p33, p39), AMI = AMI(p33, p39))
+  }))
+}))
+knitr::kable(subset(res_f, K == K_ref), digits = 3, row.names = FALSE,
+             caption = sprintf("RobCLV-global, weight function, K = %d", K_ref))
+
+p_f <- ggplot(res_f, aes(K, ARI, colour = poids)) +
+  geom_vline(xintercept = K, linetype = "dotted", colour = "grey50") +
+  geom_line(linewidth = 0.7) + geom_point(size = 2) +
+  scale_x_continuous(breaks = K_grid) + coord_cartesian(ylim = c(0, 1)) +
+  labs(x = "Number of clusters K", y = "ARI clean vs contaminated", colour = NULL) +
+  theme_minimal(base_size = 12) + theme(legend.position = "bottom")
+show_plot(p_f, "octane_fonction_poids.png", width = 8, height = 4)
+```
+
+# Tests des corrections
+
+## Ablation : initialisation × fonction de poids
+
+```{r octane-ablation, fig.width=12, fig.height=4.5}
+ids_abl <- c("robclv", "robclv_od", "robclv_global")
+
+# CLV classique : non affectée par les corrections, sert de repère
+ref_clv <- subset(res_all, id == "clv")[, c("K", "ARI")]
+
+res_abl <- do.call(rbind, lapply(seq_len(nrow(configs)), function(ic) {
+  cf <- configs[ic, ]
+  with_config(init = cf$init, puiss = cf$puiss, expr = {
+    do.call(rbind, lapply(ids_abl, function(id) {
+      do.call(rbind, lapply(K_grid, function(k) {
+        pc <- fit_safe(id, X_clean, k); pf <- fit_safe(id, X_full, k)
+        if (is.null(pc) || is.null(pf)) return(NULL)
+        data.frame(config = cf$config, id = id, K = k,
+                   ARI = ARI(pc, pf), AMI = AMI(pc, pf))
+      }))
+    }))
+  })
+}))
+res_abl$methode <- factor(lab_methode(res_abl$id), levels = lab_methode(ids_abl))
+
+p_abl <- ggplot(res_abl, aes(K, ARI, colour = config)) +
+  geom_vline(xintercept = K, linetype = "dotted", colour = "grey50") +
+  geom_line(data = ref_clv, aes(K, ARI), inherit.aes = FALSE,
+            colour = "grey45", linetype = "dashed") +
+  geom_line(linewidth = 0.7) +
+  geom_point(size = 1.8) +
+  facet_wrap(~ methode) +
+  scale_colour_manual(values = c("Original" = "grey20", "Init fixed" = "#56B4E9",
+                                 "Bounded weights" = "#E69F00",
+                                 "Both fixes" = "#D55E00"), name = NULL) +
+  scale_x_continuous(breaks = K_grid) +
+  coord_cartesian(ylim = c(0, 1)) +
+  labs(x = "Number of clusters K", y = "ARI clean vs contaminated",
+       caption = "Dashed grey: classical CLV") +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "bottom")
+show_plot(p_abl, "octane_ablation.png", width = 12, height = 4.5)
+
+# tableau au K retenu
+tab_abl <- reshape(subset(res_abl, K == K_ref)[, c("config", "methode", "ARI")],
+                   idvar = "config", timevar = "methode", direction = "wide")
+names(tab_abl) <- sub("^ARI\\.", "", names(tab_abl))
+knitr::kable(tab_abl, digits = 3, row.names = FALSE,
+             caption = sprintf("ARI clean vs contaminated, K = %d", K_ref))
+```
+
+## Partitions corrigées le long du spectre
+
+```{r octane-bandes-corrige, fig.width=12, fig.height=4}
+parts_corr <- with_config(init = "n", puiss = 2, expr = list(
+  "RobCLV-global fixed, clean (n = 33)"    = relabel(fit("robclv_global", X_clean, K)),
+  "RobCLV-global fixed, outliers (n = 39)" = relabel(fit("robclv_global", X_full,  K)),
+  "CLV, clean (n = 33)"                    = relabel(fit_clv(X_clean, K)),
+  "CLV, outliers (n = 39)"                 = relabel(fit_clv(X_full,  K))
+))
+plot_bandes(parts_corr, sprintf("K = %d, RobCLV-global with both fixes", K),
+            "octane_bandes_corrige.png")
+```
+
+## Contrôle de stabilité
+
+```{r octane-baseline, fig.width=11, fig.height=4}
+# référence : partition de chaque méthode sur les 33 propres
+# gris : on retire 6 échantillons PROPRES au hasard (27 obs.)
+# orange : on ajoute les 6 outliers (39 obs.)
+B <- 30
+variantes <- list(
+  "CLV"                      = list(id = "clv",           init = "p", puiss = 1),
+  "RobCLV (original)"        = list(id = "robclv",        init = "p", puiss = 1),
+  "RobCLV-global (original)" = list(id = "robclv_global", init = "p", puiss = 1),
+  "RobCLV-global (fixed)"    = list(id = "robclv_global", init = "n", puiss = 2)
+)
+
+stab <- lapply(names(variantes), function(nm) {
+  v <- variantes[[nm]]
+  with_config(init = v$init, puiss = v$puiss, expr = {
+    ref <- fit(v$id, X_clean, K)
+    gris <- sapply(1:B, function(b) {
+      set.seed(1000 + b)
+      garde <- sort(sample(nrow(X_clean), nrow(X_clean) - 6))
+      ARI(ref, fit(v$id, X_clean[garde, ], K))
+    })
+    list(base = data.frame(variante = nm, ARI = gris),
+         obs  = data.frame(variante = nm, ARI = ARI(ref, fit(v$id, X_full, K))))
+  })
+})
+base <- do.call(rbind, lapply(stab, `[[`, "base"))
+obs  <- do.call(rbind, lapply(stab, `[[`, "obs"))
+base$variante <- factor(base$variante, levels = names(variantes))
+obs$variante  <- factor(obs$variante,  levels = names(variantes))
+
+p_base <- ggplot(base, aes(variante, ARI)) +
+  geom_boxplot(width = 0.4, outlier.shape = NA, fill = "grey90") +
+  geom_jitter(width = 0.08, size = 1.2, alpha = 0.6) +
+  geom_point(data = obs, colour = "#D55E00", size = 4, shape = 18) +
+  coord_cartesian(ylim = c(0, 1)) +
+  labs(x = NULL, y = "ARI vs clean partition (n = 33)",
+       subtitle = sprintf("K = %d. Grey: 6 random clean samples removed (B = %d). Orange: 6 outliers added",
+                          K, B)) +
+  theme_minimal(base_size = 12)
+show_plot(p_base, "octane_baseline.png", width = 11, height = 4)
+```
+
+## Critère de transfert
+
+```{r octane-transfert}
+# partition trouvée sur 39, évaluée par le critère CLV classique sur les 33 propres.
+# T  = crit(P39) / crit(P33)                          (1 = aussi bonne)
+# T* = (crit(P39) - crit_rand) / (crit(P33) - crit_rand)  (0 = aléatoire, 1 = aussi bonne)
+# crit_rand : moyenne sur des permutations des étiquettes de P33 (mêmes tailles de groupes)
+Xs_clean <- scale(X_clean)
+transfert <- do.call(rbind, lapply(names(variantes), function(nm) {
+  v <- variantes[[nm]]
+  with_config(init = v$init, puiss = v$puiss, expr = {
+    p33 <- fit(v$id, X_clean, K); p39 <- fit(v$id, X_full, K)
+    c33 <- critere_classique(Xs_clean, p33)
+    c39 <- critere_classique(Xs_clean, p39)
+    set.seed(2024)
+    crit_rand <- mean(replicate(50, critere_classique(Xs_clean, sample(p33))))
+    data.frame(variante = nm, crit_33 = c33, crit_39 = c39, crit_rand = crit_rand,
+               T = c39 / c33, T_star = (c39 - crit_rand) / (c33 - crit_rand))
+  })
+}))
+knitr::kable(transfert, digits = 3, row.names = FALSE,
+             caption = sprintf("Transfer criterion on clean data, K = %d", K))
+```
+
+## Influence de chaque observation
+
+Le leave-one-out est sujet au masquage : retirer un seul échantillon à alcool laisse
+les 5 autres tirer la partition. Une influence faible des échantillons à alcool ne
+prouve donc pas la robustesse ; le test pertinent retire le groupe entier (33 vs 39).
+
+```{r octane-influence, fig.width=10, fig.height=6}
+# 1 - ARI(P(39), P(39 sans i)) : une méthode robuste donne une faible
+# influence aux 6 échantillons à alcool
+infl <- do.call(rbind, lapply(names(variantes), function(nm) {
+  v <- variantes[[nm]]
+  with_config(init = v$init, puiss = v$puiss, expr = {
+    p_all <- fit(v$id, X_full, K)
+    data.frame(variante = nm, obs = 1:nrow(X_full),
+               influence = sapply(1:nrow(X_full), function(i)
+                 1 - ARI(p_all, fit(v$id, X_full[-i, ], K))))
+  })
+}))
+infl$variante <- factor(infl$variante, levels = names(variantes))
+infl$alcool   <- infl$obs %in% alcool
+
+p_infl <- ggplot(infl, aes(obs, influence, fill = alcool)) +
+  geom_col(width = 0.8) +
+  facet_wrap(~ variante, ncol = 1) +
+  scale_fill_manual(values = c(`FALSE` = "grey65", `TRUE` = "#D55E00"),
+                    labels = c("Normal", "Alcohol"), name = NULL) +
+  coord_cartesian(ylim = c(0, 1)) +
+  labs(x = "Sample", y = "1 - ARI (leave-one-out)") +
+  theme_minimal(base_size = 12) + theme(legend.position = "bottom")
+show_plot(p_infl, "octane_influence.png", width = 10, height = 6)
 ```

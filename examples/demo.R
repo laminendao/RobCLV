@@ -15,7 +15,7 @@ source("setup.R")                     # ou library(RobCLV) une fois le package i
 P <- params_defaut()
 
 # --- 1. Données : réplication 1 du cas 1 ---------------------------------------
-cas <- 4
+cas <- 1
 e <- new.env(); load(sprintf("data/cas%02d.RData", cas), envir = e)
 jeu  <- get(CAS_NAMES[cas], envir = e)
 X    <- as.matrix(jeu$Xs[[1]])
@@ -26,7 +26,7 @@ cat(sprintf("Cas %d : n = %d observations, p = %d variables, K = %d groupes\n",
 
 # --- 2. Contamination ----------------------------------------------------------
 set.seed(graine_donnees(cas, rep = 1, condition = "casewise vmin"))
-cont <- contaminer(X, condition = "propre", frac = 0.10, gamma = 6)
+cont <- contaminer(X, condition = "casewise vmin", frac = 0.10, gamma = 6)
 cat(sprintf("Lignes contaminées : %d sur %d\n\n", sum(rowSums(cont$mask) > 0), nrow(X)))
 
 # --- 3. Méthodes ---------------------------------------------------------------
