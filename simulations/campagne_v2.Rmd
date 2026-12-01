@@ -1,0 +1,321 @@
+---
+title: "Campagne v2 RobCLV : méthodes corrigées (octane) et comparaison avec la v1"
+author: "Lamine NDAO"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: true
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+# Tous les chemins sont relatifs à la racine du dépôt RobCLV/
+knitr::opts_knit$set(root.dir = normalizePath(".."))
+```
+
+Même plan que `campagne_unifiee.Rmd` (v1), mêmes données et mêmes graines. Les deux
+méthodes v2 (voir `OPTIONS_V2.md`) sont :
+
+* `robclv_v2` : RobCLV local, init robuste avec seuil sur n, poids au carré, k local = 3, poids hybrides ;
+* `robclv_global_v2` : RobCLV-global, init robuste avec seuil sur n, poids au carré.
+
+Par défaut, **seules les méthodes v2 sont exécutées** et leurs résultats sont fusionnés avec
+ceux de la v1 (`resultats_papier.rds`). C'est légitime : avec leurs réglages par défaut, les
+méthodes v1 donnent des résultats identiques sur la branche `corrections-octane` (vérifié).
+Avec `RELANCER_V1 <- TRUE`, tout est relancé et un contrôle de non-régression compare les
+méthodes v1 relancées aux résultats du papier.
+
+Les résultats v1 ne sont jamais modifiés : tout est écrit dans `simulations/resultats/v2/`.
+
+# Packages et fonctions
+
+```{r libs}
+library(ggplot2)
+library(dplyr)
+library(tidyr)
+library(knitr)
+
+source("setup.R")
+source("simulations/simulation_functions.R")
+env_v70 <- charger_moteurs()                   # moteur v7.0, pour CLV-cellPCA-global
+
+stopifnot(exists("METHODES_INFO_V2"))          # branche corrections-octane requise
+METHODES_INFO <- METHODES_INFO_V2              # libellés et couleurs des méthodes v2
+```
+
+# Paramètres
+
+```{r params}
+# --- Plan : identique à la v1 ----------------------------------------------------
+CAS_RUN    <- 1:8               # c(1) et N_REP <- 2 pour un test rapide
+N_REP      <- 100
+CROISE     <- FALSE
+TAUX       <- c(0.05, 0.10, 0.15, 0.20)
+GAMMAS     <- c(2, 4, 6)
+GAMMAS_EXT <- c(8, 10, 12)
+GAMMA_REF  <- 6
+FRAC_REF   <- 0.10
+N_REP_VMAX <- 10
+GAMMA_TAUX <- 6
+
+# --- Méthodes -------------------------------------------------------------------
+METHODES_V1 <- c("clv", "clv_rangs", "clv_huber",
+                 "robclv", "robclv_od", "robclv_sd", "robclv_global",
+                 "cellpca_local", "cellpca_global")
+METHODES_V2 <- c("robclv_v2", "robclv_global_v2")
+RELANCER_V1 <- FALSE    # TRUE : relance aussi les 9 méthodes v1 (long, surtout cellPCA)
+METHODES_RUN <- if (RELANCER_V1) c(METHODES_V1, METHODES_V2) else METHODES_V2
+
+# paires v2 / v1 comparées
+PAIRES <- data.frame(v2 = c("robclv_v2", "robclv_global_v2"),
+                     v1 = c("robclv",    "robclv_global"),
+                     stringsAsFactors = FALSE)
+
+P <- params_defaut()
+P$alpha      <- 0.80
+P$nstart_clv <- 20
+P$huber_c    <- 1.345
+P$k_cell     <- 1
+# réglages v2 (valeurs par défaut de params_defaut(), rappelées pour mémoire)
+P$seuil_init_v2  <- "n"
+P$puiss_v2       <- 2
+P$k_local_v2     <- 3
+P$poids_local_v2 <- "hybride"
+
+# --- Exécution ------------------------------------------------------------------
+N_COEURS    <- max(1, parallel::detectCores() - 1)
+LANCER      <- TRUE       # FALSE : relit seulement les résultats v2 déjà calculés
+DOSSIER     <- "simulations/resultats/v2"
+RDS_V1      <- "simulations/resultats/resultats_papier.rds"
+RDS_V2      <- file.path(DOSSIER, "resultats_v2.rds")
+DOSSIER_IMG <- file.path(DOSSIER, "images")
+DOSSIER_TEX <- file.path(DOSSIER, "tables")
+dir.create(DOSSIER_IMG, recursive = TRUE, showWarnings = FALSE)
+dir.create(DOSSIER_TEX, recursive = TRUE, showWarnings = FALSE)
+options(clv.titre_fichier = FALSE)
+
+FICHIERS_CAS <- sprintf("data/cas%02d.RData", 1:8)
+```
+
+# Données et plan
+
+```{r donnees}
+jeux <- charger_jeux(FICHIERS_CAS)
+plan <- construire_plan(cas = CAS_RUN, n_rep = N_REP, taux = TAUX,
+                        gammas_croises = GAMMAS, gammas_ext = GAMMAS_EXT,
+                        frac_ext = FRAC_REF, gamma_ref = GAMMA_REF, frac_ref = FRAC_REF,
+                        croise = CROISE, gamma_taux = GAMMA_TAUX, n_rep_ref = N_REP_VMAX)
+table(plan$plan, plan$condition) %>% kable(caption = "Nombre de jeux par plan et condition")
+```
+
+```{r estimation_duree, eval=LANCER}
+estimer_duree(plan, jeux, METHODES_RUN, P, env_v70, cas_test = 1, n_coeurs = N_COEURS) %>%
+  kable(caption = "Estimation du temps de calcul (heures, compte tenu des cœurs)")
+```
+
+# Campagne
+
+Reprise automatique : les jeux déjà présents dans `RDS_V2` sont sautés. Si tu changes
+`METHODES_RUN` ou les réglages v2, supprime ou renomme `RDS_V2` avant de relancer.
+
+```{r campagne, eval=LANCER}
+res <- executer_campagne(plan, jeux, METHODES_RUN, P, env_v70, rds_out = RDS_V2,
+                         n_coeurs = N_COEURS)
+```
+
+# Lecture et fusion avec la v1
+
+```{r lecture}
+R2 <- preparer_resultats(readRDS(RDS_V2), plan)
+R1 <- preparer_resultats(readRDS(RDS_V1), plan)
+
+if (RELANCER_V1) {
+  d <- R2$partition
+  p <- R2$poids
+} else {
+  # v1 pour les 9 méthodes d'origine, v2 pour les nouvelles
+  d <- bind_rows(R1$partition[!R1$partition$methode %in% METHODES_V2, ],
+                 R2$partition[R2$partition$methode %in% METHODES_V2, ])
+  p <- bind_rows(R1$poids[!R1$poids$methode %in% METHODES_V2, ],
+                 R2$poids[R2$poids$methode %in% METHODES_V2, ])
+}
+d$label <- factor(METHODES_INFO$label[match(d$methode, METHODES_INFO$id)],
+                  levels = METHODES_INFO$label)
+p$label <- factor(METHODES_INFO$label[match(p$methode, METHODES_INFO$id)],
+                  levels = METHODES_INFO$label)
+saveRDS(list(partition = d, poids = p), file.path(DOSSIER, "resultats_v1_v2_fusion.rds"))
+table(d$label) %>% kable(col.names = c("Méthode", "Résultats"))
+```
+
+## Non-régression (si les méthodes v1 ont été relancées)
+
+```{r non_regression, eval=RELANCER_V1}
+nr <- inner_join(
+  R1$partition %>% select(id, methode, ARI_v1 = ARI, part_v1 = partition),
+  R2$partition %>% filter(methode %in% METHODES_V1) %>%
+    select(id, methode, ARI_v2 = ARI, part_v2 = partition),
+  by = c("id", "methode"))
+nr %>% group_by(methode) %>%
+  summarise(n = n(), partitions_identiques = mean(part_v1 == part_v2),
+            max_ecart_ARI = max(abs(ARI_v1 - ARI_v2), na.rm = TRUE), .groups = "drop") %>%
+  kable(digits = 4, caption = "Méthodes v1 relancées sur la branche v2 contre les résultats du papier")
+```
+
+# Contrôles
+
+```{r completude}
+controle_completude(d) %>% kable(caption = "Résultats par plan, condition et méthode (n, NA)")
+```
+
+```{r echecs}
+d %>% filter(methode %in% METHODES_V2, echec | init_ok %in% FALSE) %>%
+  count(label, condition, echec, init_ok, erreur) %>%
+  kable(caption = "Méthodes v2 : échecs et initialisations robustes ratées")
+```
+
+# Comparaison v2 / v1
+
+Comparaisons **appariées** : pour chaque jeu de données, ARI de la méthode v2 moins ARI de
+sa version v1 (`robclv_v2` contre `robclv`, `robclv_global_v2` contre `robclv_global`).
+
+```{r deltas}
+delta_v2 <- bind_rows(lapply(seq_len(nrow(PAIRES)), function(i) {
+  a <- d %>% filter(methode == PAIRES$v2[i]) %>%
+    select(id, cas, rep, condition, gamma, frac, plan, ARI_v2 = ARI, NMI_v2 = NMI)
+  b <- d %>% filter(methode == PAIRES$v1[i]) %>% select(id, ARI_v1 = ARI, NMI_v1 = NMI)
+  inner_join(a, b, by = "id") %>%
+    mutate(paire = sprintf("%s vs %s",
+                           METHODES_INFO$label[METHODES_INFO$id == PAIRES$v2[i]],
+                           METHODES_INFO$label[METHODES_INFO$id == PAIRES$v1[i]]),
+           dARI = ARI_v2 - ARI_v1, dNMI = NMI_v2 - NMI_v1)
+}))
+saveRDS(delta_v2, file.path(DOSSIER, "deltas_v2_v1.rds"))
+
+resume_delta <- function(x) x %>%
+  summarise(n = n(), ARI_v1 = mean(ARI_v1, na.rm = TRUE), ARI_v2 = mean(ARI_v2, na.rm = TRUE),
+            dARI_moy = mean(dARI, na.rm = TRUE), dARI_sd = sd(dARI, na.rm = TRUE),
+            p_mieux = mean(dARI >  0.01, na.rm = TRUE),
+            p_pire  = mean(dARI < -0.01, na.rm = TRUE), .groups = "drop")
+```
+
+## Données propres : coût de la robustesse
+
+```{r cmp_propre}
+delta_v2 %>% filter(condition == "propre") %>% group_by(paire, cas) %>% resume_delta() %>%
+  kable(digits = 3, caption = "Données propres : ARI v1, v2 et écart apparié par cas")
+```
+
+## Point de référence (gamma = 6, 10 %)
+
+```{r cmp_ref}
+delta_v2 %>% filter(plan == "ref") %>% group_by(paire, condition) %>% resume_delta() %>%
+  kable(digits = 3, caption = "Point de référence : ARI v1, v2 et écart apparié")
+
+delta_v2 %>% filter(plan == "ref") %>% group_by(paire, condition, cas) %>% resume_delta() %>%
+  kable(digits = 3, caption = "Point de référence, par cas")
+```
+
+```{r fig_delta_ref, fig.width=7, fig.height=3.5}
+g <- delta_v2 %>% filter(plan == "ref") %>%
+  ggplot(aes(cas, dARI, fill = paire)) +
+  geom_hline(yintercept = 0, linetype = 2, linewidth = 0.4) +
+  geom_boxplot(outlier.size = 0.4, colour = "grey20", linewidth = 0.3) +
+  facet_wrap(~ condition, labeller = lab_cond()) +
+  scale_fill_manual(values = c("#7B3294", "#C2A5CF"), name = NULL) +
+  labs(x = NULL, y = "Paired ARI difference (v2 - v1)") +
+  theme_diag() +
+  theme(legend.position = "top", axis.text.x = element_text(angle = 90, hjust = 1, vjust = 0.5))
+sauver_fig(g, "delta_v2_v1_ref", DOSSIER_IMG, 7, 3.5)
+```
+
+## Selon gamma et le taux
+
+```{r cmp_courbes, fig.width=7, fig.height=5}
+courbe <- function(axe, fixe) {
+  x <- delta_v2 %>% filter(condition %in% c("casewise vmin", "cellwise"))
+  x <- if (axe == "gamma") filter(x, abs(frac - fixe) < 1e-9, plan != "propre")
+       else filter(x, gamma == fixe, plan != "propre")
+  x %>% group_by(paire, condition, val = .data[[axe]]) %>%
+    summarise(ARI_v1 = mean(ARI_v1, na.rm = TRUE), ARI_v2 = mean(ARI_v2, na.rm = TRUE),
+              .groups = "drop") %>%
+    pivot_longer(c(ARI_v1, ARI_v2), names_to = "version", values_to = "ARI") %>%
+    mutate(version = sub("ARI_", "", version), axe = axe)
+}
+cc <- bind_rows(courbe("gamma", FRAC_REF), courbe("frac", GAMMA_TAUX))
+g <- ggplot(cc, aes(val, ARI, colour = paire, linetype = version)) +
+  geom_line(linewidth = 0.6) + geom_point(size = 1.4) +
+  facet_grid(condition ~ axe, scales = "free_x",
+             labeller = labeller(axe = c(gamma = "gamma (rate 10 %)", frac = "rate (gamma = 6)"))) +
+  scale_colour_manual(values = c("#7B3294", "#C2A5CF"), name = NULL) +
+  coord_cartesian(ylim = c(0, 1)) +
+  labs(x = NULL, y = "Mean ARI", linetype = NULL) +
+  theme_diag() + theme(legend.position = "top")
+sauver_fig(g, "courbes_v2_v1", DOSSIER_IMG, 7, 5)
+```
+
+```{r cmp_tous_points}
+delta_v2 %>% filter(plan != "propre") %>%
+  group_by(paire, condition, gamma, frac) %>% resume_delta() %>%
+  kable(digits = 3, caption = "Tous les points du plan : ARI v1, v2 et écart apparié")
+```
+
+## Diagnostic des poids : détection et fausses alarmes
+
+```{r cmp_poids}
+resume_poids(p %>% filter(methode %in% c(PAIRES$v1, PAIRES$v2), plan == "ref"),
+             by = c("condition", "label")) %>%
+  kable(caption = "Point de référence : taux de détection, fausses alarmes, poids moyens, AUC")
+```
+
+# Tableaux du papier avec les méthodes v2
+
+Mêmes tableaux que la v1, avec les deux méthodes v2 en plus, enregistrés en LaTeX dans
+`DOSSIER_TEX` (dossier v2).
+
+```{r tableaux, results="asis"}
+tableaux <- list(
+  tab4_propre      = list(tab_propre(d, format = "latex"), tab_propre(d, format = "html"),
+                          "Mean ARI on clean data (gamma = 0)"),
+  tab5_ari_gamma   = list(tab_gamma(d, "ARI", FRAC_REF, GAMMAS, format = "latex"),
+                          tab_gamma(d, "ARI", FRAC_REF, GAMMAS, format = "html"),
+                          "Mean ARI (sd) by method, regime and gamma"),
+  tab6_nmi_gamma   = list(tab_gamma(d, "NMI", FRAC_REF, GAMMAS, format = "latex"),
+                          tab_gamma(d, "NMI", FRAC_REF, GAMMAS, format = "html"),
+                          "Mean NMI (sd) by method, regime and gamma"),
+  tab7_degradation = list(tab_degradation(d, "ARI", FRAC_REF, GAMMAS, format = "latex"),
+                          tab_degradation(d, "ARI", FRAC_REF, GAMMAS, format = "html"),
+                          "ARI degradation (contaminated minus clean)"),
+  tab8_ari_taux    = list(tab_taux(d, "ARI", GAMMA_TAUX, TAUX, format = "latex"),
+                          tab_taux(d, "ARI", GAMMA_TAUX, TAUX, format = "html"),
+                          "Mean ARI (sd) by method, regime and rate"),
+  tab9_nmi_taux    = list(tab_taux(d, "NMI", GAMMA_TAUX, TAUX, format = "latex"),
+                          tab_taux(d, "NMI", GAMMA_TAUX, TAUX, format = "html"),
+                          "Mean NMI (sd) by method, regime and rate"))
+for (nm in names(tableaux)) {
+  tb <- tableaux[[nm]]
+  writeLines(as.character(kable_papier(tb[[1]], tb[[3]], "latex")),
+             file.path(DOSSIER_TEX, paste0(nm, ".tex")))
+  cat("\n\n### ", nm, "\n\n", sep = "")
+  print(kable_papier(tb[[2]], tb[[3]], "html"))
+}
+```
+
+# Figures avec les méthodes v2
+
+```{r courbes, fig.width=7, fig.height=3.2}
+sauver_fig(fig_courbe(d, "gamma", fixe = FRAC_REF), "courbe_gamma_ari", DOSSIER_IMG, 7, 3.2)
+sauver_fig(fig_courbe(d, "frac", fixe = GAMMA_TAUX, alpha_mcd = P$alpha),
+           "courbe_taux_ari", DOSSIER_IMG, 7, 3.2)
+```
+
+```{r box_ref, fig.width=7, fig.height=3.5}
+sauver_fig(fig_boxplot_ref(d), "box_ref", DOSSIER_IMG, 7, 3.5)
+sauver_fig(fig_delta(deltas_apparies(d, ref = "robclv")), "delta_vs_robclv",
+           DOSSIER_IMG, 7, 3.5)
+```
+
+# Session
+
+```{r session}
+sessionInfo()
+```

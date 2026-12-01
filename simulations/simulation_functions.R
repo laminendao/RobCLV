@@ -89,7 +89,7 @@ construire_plan <- function(cas = 1:8, n_rep = 100,
 methodes_tache <- function(tache, methodes) {
   abl <- METHODES_INFO$id[METHODES_INFO$ablation]
   if (tache$condition == "casewise vmax")
-    return(intersect(methodes, c("robclv", abl)))
+    return(intersect(methodes, c("robclv", "robclv_v2", "robclv_global_v2", abl)))  # [v2 octane] + v2
   if (tache$plan == "ext") setdiff(methodes, abl) else methodes
 }
 
@@ -143,12 +143,22 @@ executer_tache <- function(tache, jeux, methodes, P, env_v70 = NULL,
 
     # Diagnostic des poids, sur jeu contaminé uniquement
     if (diag_poids && tache$condition != "propre" &&
-        m %in% c("robclv", "robclv_od", "robclv_sd", "robclv_global")) {
+        m %in% c("robclv", "robclv_od", "robclv_sd", "robclv_global",
+                 "robclv_v2", "robclv_global_v2")) {          # [v2 octane] + v2
       set.seed(gm + 2L)
+      pv2 <- function(nm) if (is.null(P[[nm]])) params_defaut()[[nm]] else P[[nm]]
       W <- tryCatch(suppressWarnings(
         if (m == "robclv_global") {
           w <- poids_robpca_global(scale(ct$X), k, alpha = P$alpha)
           matrix(w, nrow(ct$X), k)
+        } else if (m == "robclv_global_v2") {
+          w <- poids_robpca_global(scale(ct$X), k, alpha = P$alpha, puiss = pv2("puiss_v2"))
+          matrix(w, nrow(ct$X), k)
+        } else if (m == "robclv_v2") {
+          poids_locaux_vraie_partition(ct$X, vrai, P$alpha, "both",
+                                       puiss   = pv2("puiss_v2"),
+                                       k_local = pv2("k_local_v2"),
+                                       hybride = pv2("poids_local_v2") == "hybride")
         } else {
           dist <- switch(m, robclv = "both", robclv_od = "od", robclv_sd = "sd")
           poids_locaux_vraie_partition(ct$X, vrai, P$alpha, dist)

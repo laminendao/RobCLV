@@ -128,13 +128,14 @@ run_methode("robclv_v2",        X, 3, P)$part
 
 ### 4.3 Campagne de simulation v2
 
-En tête de `campagne_unifiee.Rmd` (ou d'une copie `campagne_v2.Rmd`) :
+Tout est dans `simulations/campagne_v2.Rmd`. Elle reprend le même plan, les mêmes données et les mêmes graines que `campagne_unifiee.Rmd` :
 
-```r
-METHODES_INFO <- METHODES_INFO_V2   # ajoute robclv_v2 et robclv_global_v2
-```
+- par défaut, elle n'exécute que `robclv_v2` et `robclv_global_v2`, puis fusionne leurs résultats avec ceux de `resultats_papier.rds`. C'est valable parce que les méthodes v1 donnent des résultats identiques sur cette branche ;
+- avec `RELANCER_V1 <- TRUE`, elle relance tout, avec un contrôle de non-régression contre les résultats du papier ;
+- elle écrit tout dans `simulations/resultats/v2/` : `resultats_v2.rds`, `resultats_v1_v2_fusion.rds`, `deltas_v2_v1.rds`, `images/` et `tables/` ;
+- elle compare v2 et v1 de façon appariée : données propres (coût de la robustesse), point de référence, courbes selon γ et le taux, diagnostic des poids (détection et fausses alarmes), et elle refait les tableaux du papier avec les méthodes v2.
 
-Et faire écrire les résultats dans un dossier séparé, par exemple `simulations/resultats/v2/`, sans toucher à `resultats_papier.rds`.
+Le diagnostic des poids couvre aussi les méthodes v2 (`executer_tache()`), grâce aux arguments `puiss`, `k_local` et `hybride` de `poids_locaux_vraie_partition()`. Leurs valeurs par défaut reproduisent le comportement d'origine.
 
 Pour une ablation sur une seule correction, il suffit de modifier `P`. Par exemple, pour l'init corrigée seule avec les poids d'origine :
 
@@ -190,5 +191,11 @@ Oracle (CLV sur les observations retenues) à K = 3 : 0,88. Le creux à K = 4–
 | `R/CLV_kmeans.R` | `init_robust_partition(seuil)`, `poids_globaux_robpca()` (nouvelle), `consol_calcul_base()` (k local, puissance, hybride), `CLV_kmeans()` (4 arguments, `res$param`) |
 | `R/robclv_methods.R` | `METHODES_INFO_V2`, champs v2 de `params_defaut()`, `poids_robpca_global(puiss)`, `robclv_global(seuil_init, puiss)`, `run_methode()` : `robclv_v2`, `robclv_global_v2` |
 | `simulations/moteurs/CLV_kmeans_cellpca_global.R` | `init_robust_partition(seuil)`, `CLV_kmeans(seuil_init)` |
+| `simulations/simulation_functions.R` | diagnostic des poids et tâches casewise vmax pour les méthodes v2 |
+| `simulations/campagne_v2.Rmd` | *(nouveau)* campagne v2 et comparaison avec la v1 |
+| `simulations/verifier_garde_fou.R` | *(nouveau)* vérification du garde-fou sur le plan complet |
+| `application/octane_v2.Rmd` | *(nouveau)* analyse octane avec les méthodes v2 |
+
+Vérification du garde-fou (01/12/2026) : sur les 15 280 tâches de la campagne du papier, il ne s'est **jamais** déclenché (au moins 67 observations saines pour un seuil de 50 à 52). Les résultats publiés ne sont pas affectés.
 
 Toutes les modifications sont repérées dans le code par le commentaire `[v2 octane]`.

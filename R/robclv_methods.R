@@ -426,9 +426,17 @@ safe_nmi <- function(part, vrai) {
 # Poids RobCLV LOCAUX recalculés sur la VRAIE partition (code de production
 # consol_calcul_base) : découple le pouvoir de détection des erreurs de
 # classification en amont. n x K.
-poids_locaux_vraie_partition <- function(X, vrai, alpha, dist_poids = "both") {
+poids_locaux_vraie_partition <- function(X, vrai, alpha, dist_poids = "both",
+                                         puiss = 1, k_local = 1, hybride = FALSE) {
+  # [v2 octane] puiss, k_local, hybride : mêmes options que CLV_kmeans() ;
+  # défauts = comportement d'origine
   Xs <- scale(as.matrix(X))
   K  <- max(vrai)
+  op <- options(robclv.puiss_poids = puiss, robclv.k_local = as.integer(k_local),
+                robclv.w_global = if (hybride)
+                  poids_globaux_robpca(Xs, K, alpha = alpha, dist_poids = dist_poids,
+                                       puiss = puiss) else NULL)
+  on.exit(options(op), add = TRUE)
   W  <- matrix(1, nrow(Xs), K)
   for (k in seq_len(K)) {
     ind <- which(vrai == k)
