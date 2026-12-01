@@ -20,6 +20,11 @@
 #   cellpca_local   CLV-cellPCA         cellPCA par cluster (v6.11)
 #   cellpca_global  CLV-cellPCA-global  cellPCA global, imputation (v7.0)
 #
+# Variantes v2 (corrections octane, voir OPTIONS_V2.md), hors METHODES_INFO
+# pour ne pas modifier la campagne existante ; elles sont dans METHODES_INFO_V2 :
+#   robclv_v2         RobCLV v2           init seuil n, poids^2, k local 3, hybride
+#   robclv_global_v2  RobCLV-global v2    init seuil n, poids^2
+#
 # Dépendances : rrcov, robustbase, ClustVarLV, mclust, aricode, cellWise.
 # ==============================================================================
 
@@ -162,13 +167,29 @@ METHODES_INFO <- data.frame(
               "#A6CEE3", "#1B3A5C", "#009E73", "#D55E00"),
   stringsAsFactors = FALSE)
 
+# [v2 octane] Table étendue : METHODES_INFO + variantes v2. Pour une campagne
+# v2, faire METHODES_INFO <- METHODES_INFO_V2 en tête du Rmd. METHODES_INFO
+# lui-même n'est PAS modifié : la campagne existante reste identique.
+METHODES_INFO_V2 <- rbind(METHODES_INFO, data.frame(
+  id       = c("robclv_v2", "robclv_global_v2"),
+  label    = c("RobCLV v2", "RobCLV-global v2"),
+  famille  = c("robpca", "robpca"),
+  ablation = c(FALSE, FALSE),
+  couleur  = c("#7B3294", "#C2A5CF"),
+  stringsAsFactors = FALSE))
+
 # Paramètres par défaut des méthodes (surchargés par le Rmd)
 params_defaut <- function() list(
   alpha      = 0.80,   # alpha de PcaHubert / covMcd (rupture ~ 20 %)
   nstart_clv = 20,     # multistart des CLV de référence (ClustVarLV)
   huber_c    = 1.345,  # constante de Huber (95 % d'efficacité sous normalité)
   k_cell     = 1,      # composantes cellPCA par cluster (CLV-cellPCA)
-  iter_max   = 20)
+  iter_max   = 20,
+  # [v2 octane] réglages des variantes robclv_v2 / robclv_global_v2 uniquement
+  seuil_init_v2  = "n",        # garde-fou de l'init sur n (au lieu de p)
+  puiss_v2       = 2,          # w = min(1, 1/ratio)^2 : influence bornée
+  k_local_v2     = 3,          # composantes de la ROBPCA locale (robclv_v2)
+  poids_local_v2 = "hybride")  # min(poids local, poids global) (robclv_v2)
 
 # --- (a) Transformations marginales ------------------------------------------
 
@@ -196,14 +217,15 @@ clv_classique <- function(X, k, P) {
 #   ratio_i = max(od_i / cutoff.od, sd_i / cutoff.sd),  w_i = min(1, 1 / ratio_i)
 # mais calculée UNE fois sur toutes les variables, avec la dimension de
 # sous-espace de init_robust_partition (k = min(K + 1, 10)). Poids continus.
-poids_robpca_global <- function(Xs, K, alpha = 0.80, dist_poids = "both") {
+poids_robpca_global <- function(Xs, K, alpha = 0.80, dist_poids = "both",
+                                puiss = 1) {   # [v2 octane] puiss = 1 : d'origine
   dist_poids <- match.arg(dist_poids, c("both", "od", "sd"))
   k_pca <- max(2L, min(K + 1L, 10L, ncol(Xs) - 1L, nrow(Xs) - 1L))
   pc <- rrcov::PcaHubert(Xs, k = k_pca, scale = FALSE, alpha = alpha)
   r_od <- pc@od / (pc@cutoff.od + 1e-12)
   r_sd <- pc@sd / (pc@cutoff.sd + 1e-12)
   ratio <- switch(dist_poids, both = pmax(r_od, r_sd), od = r_od, sd = r_sd)
-  w <- pmin(1, 1 / ratio)
+  w <- pmin(1, 1 / ratio)^puiss
   w[!is.finite(w)] <- 1
   as.numeric(w)
 }
@@ -262,15 +284,18 @@ clv_moments_ponderes <- function(Xt, sw, K, groupes, iter_max = 20) {
 # même ordre, donc la même partition initiale que RobCLV à graine égale.
 # Seule différence : les poids sont globaux et figés au lieu d'être recalculés
 # par classe et par itération.
-robclv_global <- function(X, K, alpha = 0.80, dist_poids = "both", iter_max = 20) {
+robclv_global <- function(X, K, alpha = 0.80, dist_poids = "both", iter_max = 20,
+                          seuil_init = "p", puiss = 1) {   # [v2 octane] défauts d'origine
   Xs   <- scale(as.matrix(X), center = TRUE, scale = TRUE)
-  init <- init_robust_partition(Xs, K, alpha = alpha, dist_poids = dist_poids)
+  init <- init_robust_partition(Xs, K, alpha = alpha, dist_poids = dist_poids,
+                                seuil = seuil_init)
   init_ok <- !is.null(init)
   if (!init_ok) {                       # repli identique à CLV_kmeans (nstart = 1)
     init <- sample(seq_len(K), ncol(Xs), replace = TRUE)
     if (length(table(init)) < K) init[seq_len(K)] <- seq_len(K)
   }
-  w  <- poids_robpca_global(Xs, K, alpha = alpha, dist_poids = dist_poids)
+  w  <- poids_robpca_global(Xs, K, alpha = alpha, dist_poids = dist_poids,
+                            puiss = puiss)
   tr <- transformer_pondere(Xs, w)
   res <- clv_moments_ponderes(tr$Xt, tr$sw, K, init, iter_max = iter_max)
   c(res, list(init_ok = init_ok, poids = w))
@@ -283,11 +308,13 @@ robclv_global <- function(X, K, alpha = 0.80, dist_poids = "both", iter_max = 20
 # critère, dans l'espace propre de la méthode ; NULL si non disponible).
 run_methode <- function(id, X, k, P, env_v70 = NULL) {
   X <- as.matrix(X)
-  robclv_v611 <- function(dist) {
+  # [v2 octane] réglage v2 lu dans P, avec repli si P ne le contient pas
+  pv2 <- function(nm) if (is.null(P[[nm]])) params_defaut()[[nm]] else P[[nm]]
+  robclv_v611 <- function(dist, ...) {
     res <- CLV_kmeans(X = X, K = k, nstart = 1, robust = TRUE, alpha = P$alpha,
                       init_robust = TRUE, method = 1, strategy = "none",
                       dist_poids = dist, robust_type = "robpca",
-                      iter.max = P$iter_max)
+                      iter.max = P$iter_max, ...)
     Xs <- scale(X)
     list(part = as.integer(res$clusters[2, ]),
          init_ok = isTRUE(res$param$init_robust_ok),
@@ -308,6 +335,20 @@ run_methode <- function(id, X, k, P, env_v70 = NULL) {
     robclv    = robclv_v611("both"),
     robclv_od = robclv_v611("od"),
     robclv_sd = robclv_v611("sd"),
+    # [v2 octane] variantes corrigées
+    robclv_v2 = robclv_v611("both",
+                            seuil_init  = pv2("seuil_init_v2"),
+                            puiss_poids = pv2("puiss_v2"),
+                            k_local     = pv2("k_local_v2"),
+                            poids_local = pv2("poids_local_v2")),
+    robclv_global_v2 = {
+      r  <- robclv_global(X, k, alpha = P$alpha, iter_max = P$iter_max,
+                          seuil_init = pv2("seuil_init_v2"), puiss = pv2("puiss_v2"))
+      tr <- transformer_pondere(scale(X), r$poids)
+      list(part = r$part, init_ok = r$init_ok, crit = r$critere,
+           crit_fun = function(pt) critere_pondere(tr$Xt, tr$sw, pt),
+           poids = r$poids)
+    },
     robclv_global = {
       r  <- robclv_global(X, k, alpha = P$alpha, iter_max = P$iter_max)
       tr <- transformer_pondere(scale(X), r$poids)

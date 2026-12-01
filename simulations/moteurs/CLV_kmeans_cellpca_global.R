@@ -877,8 +877,12 @@ run_strategy_kplusone <- function(X, K, groupes, method, EXTr, EXTu, Xr, Xu,
 # robustification et non le départ.
 
 init_robust_partition <- function(X, K, alpha = 0.80,
-                                  dist_poids = c("both", "od", "sd")) {
+                                  dist_poids = c("both", "od", "sd"),
+                                  seuil = c("p", "n")) {
   dist_poids <- match.arg(dist_poids)
+  # [v2 octane] seuil du garde-fou : "p" = max(10, p %/% 2) (comportement
+  # d'origine, désactive l'init robuste dès que p > 2n), "n" = max(10, n %/% 2).
+  seuil <- match.arg(seuil)
   tryCatch({
     n     <- nrow(X)
     k_pca <- max(2L, min(K + 1L, 10L, ncol(X) - 1L, n - 1L))
@@ -899,7 +903,14 @@ init_robust_partition <- function(X, K, alpha = 0.80,
 
     # garde-fou : il faut assez d'observations saines pour une corrélation
     # stable ; sinon on garde tout (mieux qu'échouer)
-    if (sum(ok) < max(10L, ncol(X) %/% 2L)) ok <- rep(TRUE, n)
+    seuil_min <- if (seuil == "p") max(10L, ncol(X) %/% 2L) else max(10L, n %/% 2L)
+    if (sum(ok) < seuil_min) {
+      # [v2 octane] repli signalé : il était silencieux avant
+      warning(sprintf(
+        "[CLV_kmeans] init_robust : %d observations saines sur %d (< %d, seuil '%s') : initialisation NON robuste.",
+        sum(ok), n, seuil_min, seuil))
+      ok <- rep(TRUE, n)
+    }
 
     D <- stats::as.dist(1 - abs(stats::cor(X[ok, , drop = FALSE])))
     g <- stats::cutree(stats::hclust(D, method = "ward.D2"), k = K)
@@ -930,7 +941,9 @@ CLV_kmeans <- function(X, Xu = NULL, Xr = NULL,
                        init_robust = FALSE,
                        dist_poids = c("both", "od", "sd"),
                        robust_type = c("robpca", "huber", "cellpca"),
-                       k_cell = NULL
+                       k_cell = NULL,
+                       # [v2 octane] seuil du garde-fou de l'init robuste
+                       seuil_init = c("p", "n")
 ) {
 
   if (!method %in% c(1, 2))
@@ -948,6 +961,7 @@ CLV_kmeans <- function(X, Xu = NULL, Xr = NULL,
   dist_poids_manquant <- missing(dist_poids)
   dist_poids  <- match.arg(dist_poids)    # [NEW v6.7]
   robust_type <- match.arg(robust_type)   # [NEW v6.8]
+  seuil_init  <- match.arg(seuil_init)    # [v2 octane]
 
   # [NEW v6.8] dist_poids n'a de sens que si des distances ROBPCA entrent dans
   # le calcul. Sous "huber", aucune n'y entre : on le signale pour éviter de
@@ -1001,7 +1015,8 @@ CLV_kmeans <- function(X, Xu = NULL, Xr = NULL,
   # matrice prétraitée pour les trois valeurs de robust_type : RobCLV,
   # CLV-Huber et cellpca partent ainsi de la même partition.
   init_rob_part <- if (init_robust && is.null(init)) {
-    init_robust_partition(X, K, alpha = alpha, dist_poids = dist_poids)
+    init_robust_partition(X, K, alpha = alpha, dist_poids = dist_poids,
+                          seuil = seuil_init)
   } else NULL
 
   # ============================================================================

@@ -299,7 +299,12 @@ consol_calcul_base <- function(method, X, ind, robust = TRUE, alpha = 0.80,
 
     if (robust) {
       res_rob <- tryCatch(
-        rrcov::PcaHubert(Xk, k = 1, scale = FALSE, alpha = alpha),
+        rrcov::PcaHubert(Xk,
+                         # [v2 octane] k local réglable (option robclv.k_local,
+                         # posée par CLV_kmeans(k_local = ...)) ; 1 = d'origine
+                         k = max(1L, min(getOption("robclv.k_local", 1L),
+                                         ncol(Xk) - 1L, nrow(Xk) - 1L)),
+                         scale = FALSE, alpha = alpha),
         error = function(e) {
           warning(sprintf(
             "[CLV_kmeans] PcaHubert a echoue (variables : %s). Retour SVD. Erreur : %s",
@@ -348,7 +353,12 @@ consol_calcul_base <- function(method, X, ind, robust = TRUE, alpha = 0.80,
                             both = pmax(r_od, r_sd),
                             od   = r_od,
                             sd   = r_sd)
-            pmin(1, 1 / ratio)
+            # [v2 octane] puissance du poids (1 = d'origine, 2 = influence
+            # bornée sur les corrélations) et poids hybrides min(local, global)
+            w_loc <- pmin(1, 1 / ratio)^getOption("robclv.puiss_poids", 1)
+            w_glb <- getOption("robclv.w_global")
+            if (!is.null(w_glb) && length(w_glb) == length(w_loc))
+              pmin(w_loc, w_glb) else w_loc
           }
         }, error = function(e) NULL)
 
@@ -856,9 +866,30 @@ run_strategy_kplusone <- function(X, K, groupes, method, EXTr, EXTu, Xr, Xu,
 # partent du même point, et donc que l'écart observé entre eux mesure bien la
 # robustification et non le départ.
 
-init_robust_partition <- function(X, K, alpha = 0.80,
-                                  dist_poids = c("both", "od", "sd")) {
+# [v2 octane] Poids ROBPCA GLOBAUX (même formule que RobCLV-global,
+# R/robclv_methods.R) : ratio_i = max(od_i / cutoff.od, sd_i / cutoff.sd),
+# w_i = min(1, 1 / ratio_i)^puiss, avec k = min(K + 1, 10). Sert aux poids
+# hybrides de CLV_kmeans(poids_local = "hybride").
+poids_globaux_robpca <- function(X, K, alpha = 0.80,
+                                 dist_poids = c("both", "od", "sd"), puiss = 1) {
   dist_poids <- match.arg(dist_poids)
+  k_pca <- max(2L, min(K + 1L, 10L, ncol(X) - 1L, nrow(X) - 1L))
+  pc <- rrcov::PcaHubert(X, k = k_pca, scale = FALSE, alpha = alpha)
+  r_od <- pc@od / (pc@cutoff.od + 1e-12)
+  r_sd <- pc@sd / (pc@cutoff.sd + 1e-12)
+  ratio <- switch(dist_poids, both = pmax(r_od, r_sd), od = r_od, sd = r_sd)
+  w <- pmin(1, 1 / ratio)^puiss
+  w[!is.finite(w)] <- 1
+  as.numeric(w)
+}
+
+init_robust_partition <- function(X, K, alpha = 0.80,
+                                  dist_poids = c("both", "od", "sd"),
+                                  seuil = c("p", "n")) {
+  dist_poids <- match.arg(dist_poids)
+  # [v2 octane] seuil du garde-fou : "p" = max(10, p %/% 2) (comportement
+  # d'origine, désactive l'init robuste dès que p > 2n), "n" = max(10, n %/% 2).
+  seuil <- match.arg(seuil)
   tryCatch({
     n     <- nrow(X)
     k_pca <- max(2L, min(K + 1L, 10L, ncol(X) - 1L, n - 1L))
@@ -879,7 +910,14 @@ init_robust_partition <- function(X, K, alpha = 0.80,
 
     # garde-fou : il faut assez d'observations saines pour une corrélation
     # stable ; sinon on garde tout (mieux qu'échouer)
-    if (sum(ok) < max(10L, ncol(X) %/% 2L)) ok <- rep(TRUE, n)
+    seuil_min <- if (seuil == "p") max(10L, ncol(X) %/% 2L) else max(10L, n %/% 2L)
+    if (sum(ok) < seuil_min) {
+      # [v2 octane] repli signalé : il était silencieux avant
+      warning(sprintf(
+        "[CLV_kmeans] init_robust : %d observations saines sur %d (< %d, seuil '%s') : initialisation NON robuste.",
+        sum(ok), n, seuil_min, seuil))
+      ok <- rep(TRUE, n)
+    }
 
     D <- stats::as.dist(1 - abs(stats::cor(X[ok, , drop = FALSE])))
     g <- stats::cutree(stats::hclust(D, method = "ward.D2"), k = K)
@@ -911,7 +949,12 @@ CLV_kmeans <- function(X, Xu = NULL, Xr = NULL,
                        dist_poids = c("both", "od", "sd"),
                        robust_type = c("robpca", "huber", "cellpca"),
                        k_cell = 1,
-                       cellpca_affect = c("huber", "pondere", "pearson")
+                       cellpca_affect = c("huber", "pondere", "pearson"),
+                       # [v2 octane] options, défauts = comportement d'origine
+                       seuil_init  = c("p", "n"),
+                       puiss_poids = 1,
+                       k_local     = 1,
+                       poids_local = c("local", "hybride")
 ) {
 
   if (!method %in% c(1, 2))
@@ -930,6 +973,19 @@ CLV_kmeans <- function(X, Xu = NULL, Xr = NULL,
   dist_poids  <- match.arg(dist_poids)    # [NEW v6.7]
   robust_type <- match.arg(robust_type)   # [NEW v6.8]
   cellpca_affect <- match.arg(cellpca_affect)   # [C1 v6.11]
+
+  # [v2 octane] options. Elles sont transmises à consol_calcul_base() par
+  # options() locales, restaurées en sortie : aucun effet hors de cet appel.
+  seuil_init  <- match.arg(seuil_init)
+  poids_local <- match.arg(poids_local)
+  if (!is.numeric(puiss_poids) || length(puiss_poids) != 1 || puiss_poids <= 0)
+    stop("puiss_poids doit etre un nombre > 0 (1 = d'origine, 2 = influence bornee)")
+  if (!is.numeric(k_local) || length(k_local) != 1 || k_local < 1)
+    stop("k_local doit etre un entier >= 1 (1 = d'origine)")
+  op_v2 <- options(robclv.puiss_poids = puiss_poids,
+                   robclv.k_local     = as.integer(k_local),
+                   robclv.w_global    = NULL)
+  on.exit(options(op_v2), add = TRUE)
   # [C1] code interne transmis aux stratégies : "cellpca:<cellpca_affect>"
   rt_int <- if (robust_type == "cellpca") paste0("cellpca:", cellpca_affect) else robust_type
   if (robust_type == "cellpca" && method == 2)
@@ -959,6 +1015,16 @@ CLV_kmeans <- function(X, Xu = NULL, Xr = NULL,
 
   pp <- preprocess_inputs(X, Xu, Xr, sX, sXr, cXu, sXu, EXTr, EXTu)
   X  <- pp$X; Xr <- pp$Xr; Xu <- pp$Xu
+
+  # [v2 octane] poids hybrides : poids ROBPCA globaux calculés une fois sur X
+  # prétraité ; chaque poids local est ensuite borné par min(local, global).
+  if (robust && poids_local == "hybride") {
+    if (robust_type != "robpca")
+      warning("[CLV_kmeans] poids_local='hybride' n'agit que pour robust_type='robpca'.")
+    options(robclv.w_global = poids_globaux_robpca(X, K, alpha = alpha,
+                                                   dist_poids = dist_poids,
+                                                   puiss = puiss_poids))
+  }
 
   # ============================================================================
   # [NEW v6.10] robust_type = "cellpca" : ROBUSTESSE CELLWISE PAR IMPUTATION.
@@ -1018,7 +1084,8 @@ CLV_kmeans <- function(X, Xu = NULL, Xr = NULL,
   # classe) et la sélection best-of-nstart écartait la solution issue de l'init
   # robuste au profit de partitions erronées à critère marginalement supérieur.
   init_rob_part <- if (init_robust && is.null(init)) {
-    init_robust_partition(X, K, alpha = alpha, dist_poids = dist_poids)
+    init_robust_partition(X, K, alpha = alpha, dist_poids = dist_poids,
+                          seuil = seuil_init)
   } else NULL
   if (!is.null(init_rob_part) && nstart > 1) {
     message(sprintf(
@@ -1104,7 +1171,12 @@ CLV_kmeans <- function(X, Xu = NULL, Xr = NULL,
     k_cell        = if (robust_type == "cellpca") k_cell else NA,
     cellpca_affect = if (robust_type == "cellpca") cellpca_affect else NA,
     init_robust   = init_robust,
-    init_robust_ok = init_robust && !is.null(init_rob_part)
+    init_robust_ok = init_robust && !is.null(init_rob_part),
+    # [v2 octane]
+    seuil_init  = seuil_init,
+    puiss_poids = puiss_poids,
+    k_local     = k_local,
+    poids_local = poids_local
   )
   # [NEW v6.9] Objet cellPCA complet (Ximp, weights_c, ...) pour diagnostic.
   best_res$cellpca <- cellpca_fit
