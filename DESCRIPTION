@@ -1,0 +1,23 @@
+Package: RobCLV
+Type: Package
+Title: Robust Clustering of Variables around Latent Components
+Version: 0.1.0
+Authors@R: c(
+    person("Mouhamadou Lamine", "Ndao", role = c("aut", "cre"),
+           email = "a.completer@example.org"),
+    person("Ndèye", "Niang", role = "aut"),
+    person("Tony", "Sarre", role = "aut"),
+    person("Fabio", "Centofanti", role = "ctb", comment = "cellPCA code"),
+    person("Mia", "Hubert", role = "ctb", comment = "cellPCA code"),
+    person("Peter J.", "Rousseeuw", role = "ctb", comment = "cellPCA code"))
+Description: Robust extension of CLV (Clustering of Variables around Latent
+    Variables). Observations are weighted with ROBPCA orthogonal and score
+    distances computed within each cluster, starting from a robust
+    initialisation. Also provides the competing methods used in the paper
+    (rank and Huber transformations, global weighting, cellPCA-based CLV).
+License: Private, all rights reserved (to be decided before publication)
+Encoding: UTF-8
+Depends: R (>= 4.1.0)
+Imports: rrcov, robustbase, ClustVarLV, mclust, aricode, cellWise, stats,
+    graphics, utils
+Suggests: ggplot2, dplyr, tidyr, knitr, rmarkdown

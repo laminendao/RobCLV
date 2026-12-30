@@ -1,0 +1,108 @@
+---
+title: "Foie des souris femelles : méthodes marginales (v8)"
+author: "Lamine NDAO"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+# Chemins relatifs à la racine du dépôt RobCLV/ (comme la v7)
+racine <- if (file.exists("setup.R")) getwd() else normalizePath("..")
+knitr::opts_knit$set(root.dir = racine)
+# [v8, 30/12/2026] Document court : il ne relance que les trois méthodes
+# marginales (CLV-bounded Huber, CLV-bounded biweight, CLV-ranks) et complète
+# la matrice des ARI entre partitions (tab:app_ari du papier). Les partitions
+# de WGCNA, CLV et des méthodes ROBPCA / cellPCA sont relues dans
+# application/resultats_foie_v7/partitions_genes.csv : rien n'est recalculé.
+# Résultats dans application/resultats_foie_v8/ (la v7 n'est pas touchée).
+```
+
+```{r packages}
+library(knitr)
+source("setup.R")     # code RobCLV : run_methode(), safe_ari(), ...
+P    <- params_defaut()
+SEED <- 2026          # même graine que la v7
+```
+
+# Données
+
+Même préparation que la v7 : expression du foie des 135 souris femelles,
+valeurs manquantes remplacées par la médiane du gène. On garde les gènes de la
+v7 (gènes grey de WGCNA retirés), dans le même ordre.
+
+```{r donnees}
+brut <- read.csv("application/data_wgcna/LiverFemale3600.csv", check.names = FALSE)
+X <- t(as.matrix(brut[, -(1:8)]))
+colnames(X) <- brut$substanceBXH
+for (j in which(colSums(is.na(X)) > 0)) {
+  X[is.na(X[, j]), j] <- median(X[, j], na.rm = TRUE)
+}
+
+tab_v7 <- read.csv("application/resultats_foie_v7/partitions_genes.csv", check.names = FALSE)
+X <- X[, tab_v7$gene]
+stopifnot(identical(colnames(X), tab_v7$gene))
+K <- length(unique(tab_v7$WGCNA[tab_v7$WGCNA != 0]))
+cat("Souris :", nrow(X), "| gènes :", ncol(X), "| K =", K, "\n")
+```
+
+# Méthodes marginales
+
+```{r marginales}
+METH_MARG <- c("CLV-bounded (Huber)"    = "clv_huber",
+               "CLV-bounded (biweight)" = "clv_biweight",
+               "CLV-ranks"              = "clv_rangs")
+parts_marg <- list(); temps <- c()
+for (nom in names(METH_MARG)) {
+  set.seed(SEED)
+  temps[nom] <- system.time(
+    parts_marg[[nom]] <- run_methode(METH_MARG[nom], X, K, P)$part)["elapsed"]
+}
+round(temps / 60, 1)   # minutes
+
+DOSSIER <- file.path("application", "resultats_foie_v8")
+dir.create(DOSSIER, showWarnings = FALSE)
+tab_v8 <- data.frame(tab_v7, as.data.frame(parts_marg, check.names = FALSE),
+                     check.names = FALSE)
+write.csv(tab_v8, file.path(DOSSIER, "partitions_genes_v8.csv"), row.names = FALSE)
+```
+
+# Matrice des ARI (tab:app_ari)
+
+Sur les gènes que WGCNA classe dans un module (hors grey), comme dans la v7.
+
+```{r ari}
+ordre <- c("WGCNA", "CLV", "CLV-ROBPCA-local", "CLV-ROBPCA-global",
+           "CLV-cellPCA-local", "CLV-cellPCA-global",
+           "CLV-bounded (Huber)", "CLV-bounded (biweight)", "CLV-ranks")
+hors_grey <- tab_v8$WGCNA != 0
+parts <- lapply(ordre, function(m) tab_v8[[m]][hors_grey]); names(parts) <- ordre
+A <- outer(seq_along(parts), seq_along(parts),
+           Vectorize(function(a, b) safe_ari(parts[[a]], parts[[b]])))
+dimnames(A) <- list(ordre, ordre)
+kable(round(A, 2), caption = paste("ARI entre partitions,", sum(hors_grey), "gènes"))
+write.csv(round(A, 4), file.path(DOSSIER, "ari_matrice_v8.csv"))
+```
+
+```{r tex, results="asis"}
+# Table LaTeX (triangle inférieur), même mise en forme que le papier
+f2 <- function(v) ifelse(is.na(v), "", sprintf("%.2f", v))
+lig <- sapply(seq_along(ordre), function(i) {
+  v <- c(f2(A[i, seq_len(i - 1)]), "1", rep("", length(ordre) - i))
+  paste0(ordre[i], " & ", paste(v, collapse = " & "), " \\\\")
+})
+tex <- c("\\begin{table}[!htbp]", "\\centering",
+  "\\caption{ARI between the partitions (genes assigned to a WGCNA module).}",
+  "\\label{tab:app_ari}", "\\scriptsize", "\\setlength{\\tabcolsep}{3pt}",
+  "\\begin{tabular}{l ccccccccc}", "\\toprule",
+  " & & & \\multicolumn{2}{c}{CLV-ROBPCA} & \\multicolumn{2}{c}{CLV-cellPCA} & \\multicolumn{2}{c}{CLV-bounded} & \\\\",
+  "\\cmidrule(lr){4-5} \\cmidrule(lr){6-7} \\cmidrule(lr){8-9}",
+  " & WGCNA & CLV & local & global & local & global & Huber & biweight & CLV-ranks \\\\",
+  "\\midrule", lig, "\\bottomrule", "\\end{tabular}", "\\end{table}")
+writeLines(tex, file.path(DOSSIER, "tab_app_ari_v8.tex"))
+cat("```latex\n", paste(tex, collapse = "\n"), "\n```\n")
+```
+
+```{r session}
+sessionInfo()
+```

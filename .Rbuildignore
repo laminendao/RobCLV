@@ -1,0 +1,7 @@
+^examples$
+^simulations$
+^setup\.R$
+^\.gitignore$
+^.*\.Rproj$
+^\.Rproj\.user$
+^TODO_publication\.md$

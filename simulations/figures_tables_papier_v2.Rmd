@@ -1,0 +1,510 @@
+---
+title: "Figures et tableaux du papier (sans relancer la campagne), v2"
+author: "Lamine NDAO"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+# Chemins relatifs à la racine du dépôt RobCLV/ (knit depuis simulations/,
+# ou chunks lancés depuis la racine)
+racine <- if (file.exists("setup.R")) getwd() else normalizePath("..")
+knitr::opts_knit$set(root.dir = racine)
+```
+
+Ce document relit les résultats de la campagne (`resultats_nouveaux.rds` et son
+complément `clv_biweight`) et produit uniquement les figures et les tableaux
+utilisés dans le papier. Rien n'est recalculé.
+
+- figures : `simulations/resultats/images_papier_v2/` (PDF + PNG)
+- tableaux LaTeX : `simulations/resultats/tables_papier_v2/`
+
+Penser à mettre OneDrive en pause avant de lancer (écriture des PDF).
+
+# Packages et fonctions
+
+```{r libs}
+library(ggplot2)
+library(dplyr)
+library(tidyr)
+library(knitr)
+
+source("setup.R")
+source("simulations/simulation_functions.R")
+
+# [v2, 29/12/2026] noms des méthodes locales : suffixe "-local", comme dans le papier
+METHODES_INFO$label[match(c("robclv", "robclv_od", "robclv_sd", "cellpca_local"),
+                          METHODES_INFO$id)] <-
+  c("CLV-ROBPCA-local", "CLV-ROBPCA-local (od)", "CLV-ROBPCA-local (sd)", "CLV-cellPCA-local")
+```
+
+# Paramètres
+
+```{r params}
+CAS_RUN    <- 1:8
+N_REP      <- 100
+TAUX       <- c(0.05, 0.10, 0.15, 0.20)
+GAMMAS     <- c(2, 4, 6)          # texte principal
+GAMMAS_EXT <- c(8, 10, 12)        # annexe
+GAMMA_REF  <- 6
+FRAC_REF   <- 0.10
+N_REP_VMAX <- 10
+GAMMA_TAUX <- 6
+GAMMAS_TAUX_SUP <- c(2, 4)   # tableau en taux aussi à ces gamma (grille croisée)
+CAS_DIAG   <- c(1, 4, 7)
+
+# méthodes du papier (ordre d'affichage : colonne `ordre` de METHODES_INFO)
+METHODES <- c("clv", "clv_rangs", "clv_huber", "clv_biweight",
+              "robclv", "robclv_od", "robclv_sd", "robclv_global",
+              "cellpca_local", "cellpca_global")
+# méthodes des tableaux de comparaison (sans les variantes od / sd)
+METH_COMP <- c("clv", "clv_rangs", "clv_huber", "clv_biweight",
+               "robclv", "robclv_global", "cellpca_local", "cellpca_global")
+
+P <- params_defaut()
+P$alpha <- 0.80
+
+DOSSIER     <- "simulations/resultats"
+RDS_OUT     <- file.path(DOSSIER, "resultats_nouveaux.rds")
+RDS_COMPL   <- file.path(DOSSIER, "resultats_nouveaux_complement.rds")
+DOSSIER_IMG <- file.path(DOSSIER, "images_papier_v2")   # [v2] nouveau dossier, v1 intacte
+DOSSIER_TEX <- file.path(DOSSIER, "tables_papier_v2")   # [v2]
+dir.create(DOSSIER_IMG, recursive = TRUE, showWarnings = FALSE)
+dir.create(DOSSIER_TEX, recursive = TRUE, showWarnings = FALSE)
+options(clv.titre_fichier = FALSE)   # figures sans titre ni sous-titre
+
+FICHIERS_CAS <- sprintf("data/cas%02d.RData", 1:8)
+```
+
+# Lecture des résultats
+
+```{r lecture}
+jeux <- charger_jeux(FICHIERS_CAS)
+plan <- construire_plan(cas = CAS_RUN, n_rep = N_REP, taux = TAUX,
+                        gammas_croises = GAMMAS, gammas_ext = GAMMAS_EXT,
+                        frac_ext = FRAC_REF, gamma_ref = GAMMA_REF, frac_ref = FRAC_REF,
+                        croise = TRUE, gamma_taux = GAMMA_TAUX, n_rep_ref = N_REP_VMAX)
+
+res_tout <- readRDS(RDS_OUT)
+if (file.exists(RDS_COMPL)) {
+  rc <- readRDS(RDS_COMPL)
+  res_tout$partition <- rbind(res_tout$partition, rc$partition)
+  res_tout$poids     <- rbind(res_tout$poids, rc$poids)
+}
+res_tout$partition <- res_tout$partition[res_tout$partition$methode %in% METHODES, ]
+res_tout$poids     <- res_tout$poids[res_tout$poids$methode %in% METHODES, ]
+R <- preparer_resultats(res_tout, plan)
+d <- R$partition
+p <- R$poids
+
+# un jeu de données peut appartenir à deux plans (ex. gamma = 6, tau = 10 %) :
+# une seule ligne par (cas, réplication, condition, gamma, tau, méthode)
+x <- d %>% filter(!echec) %>%
+  distinct(cas, rep, condition, gamma, frac, methode, .keep_all = TRUE) %>%
+  mutate(k = as.integer(sub("\\D+", "", as.character(cas))))
+x %>% count(condition, methode) %>% tidyr::pivot_wider(names_from = methode, values_from = n) %>%
+  kable(caption = "Nombre de jeux par condition et méthode")
+```
+
+# Figures
+
+## Diagnostics (figures 2 à 4)
+
+```{r fig_diag, fig.width=7, fig.height=7}
+dc <- donnees_carte_od_sd(jeux, CAS_DIAG, FRAC_REF, GAMMA_REF, P$alpha)
+sauver_fig(fig_carte_od_sd(dc), "fig2_carte_od_sd", DOSSIER_IMG, 7, 7)
+sauver_fig(fig_cercle(jeux, CAS_DIAG, FRAC_REF, GAMMA_REF), "fig3_cercle_acp",
+           DOSSIER_IMG, 7, 7.5)
+sauver_fig(fig_nuage(jeux, CAS_DIAG, FRAC_REF, GAMMA_REF, "first"), "fig4_nuage_first",
+           DOSSIER_IMG, 7, 7)
+```
+
+## Poids des variantes CLV-ROBPCA (figures 5 et 6)
+
+```{r fig_poids, fig.width=7, fig.height=3.4}
+sauver_fig(fig_auc(p), "fig5_auc", DOSSIER_IMG, 7, 3.2)
+sauver_fig(fig_poids_moyens(p), "fig6_poids_moyens", DOSSIER_IMG, 7, 3.4)
+```
+
+## Effet de l'amplitude
+
+`courbe_gamma_ari_6` (gamma de 0 à 6) va dans le texte principal,
+`courbe_gamma_ari` (gamma de 0 à 12) en annexe.
+
+```{r fig_gamma, fig.width=7, fig.height=3.2}
+sauver_fig(fig_courbe(d[d$gamma <= 6, ], "gamma", fixe = FRAC_REF), "courbe_gamma_ari_6",
+           DOSSIER_IMG, 7, 3.2)
+sauver_fig(fig_courbe(d, "gamma", fixe = FRAC_REF), "courbe_gamma_ari", DOSSIER_IMG, 7, 3.2)
+```
+
+Même évolution, cas par cas : cas en lignes, régimes en colonnes, une courbe par
+méthode (moyenne sur les réplications ; gamma = 0 : données propres).
+
+```{r fig_gamma_cas, fig.width=7, fig.height=9}
+# axe = "gamma" : gamma varie à tau = fixe ; axe = "frac" : tau varie à gamma = fixe
+fig_courbe_cas <- function(niveaux, axe = c("gamma", "frac"), fixe = NULL, metrique = "ARI",
+                           conditions = c("casewise vmin", "cellwise"), alpha_mcd = NULL) {
+  axe <- match.arg(axe)
+  if (is.null(fixe)) fixe <- if (axe == "gamma") FRAC_REF else GAMMA_TAUX
+  pr  <- filter(x, condition == "propre", methode %in% METH_COMP)
+  ct  <- filter(x, condition %in% conditions, methode %in% METH_COMP)
+  ct  <- if (axe == "gamma") filter(ct, abs(frac - fixe) < 1e-9, gamma %in% niveaux)
+         else filter(ct, gamma == fixe, round(100 * frac) %in% round(100 * niveaux))
+  pr2 <- do.call(rbind, lapply(conditions, function(cn) { y <- pr; y$condition <- cn; y }))
+  agg <- rbind(ct, pr2) %>%
+    mutate(condition = factor(condition, levels = conditions), label = droplevels(label),
+           xx = if (axe == "gamma") gamma else 100 * frac) %>%
+    group_by(condition, cas, label, xx) %>%
+    summarise(m = mean(.data[[metrique]], na.rm = TRUE), .groups = "drop")
+  # une forme de point par méthode : lisible aussi en noir et blanc
+  formes <- setNames(c(16, 17, 15, 4, 1, 2, 0, 5)[seq_along(levels(agg$label))],
+                     levels(agg$label))
+  p <- ggplot(agg, aes(xx, m, colour = label, shape = label)) +
+    geom_line(linewidth = 0.5) + geom_point(size = 1.6) +
+    facet_grid(cas ~ condition, labeller = lab_cond()) +
+    scale_colour_manual(values = couleurs_methodes()) +
+    scale_shape_manual(values = formes) +
+    scale_x_continuous(breaks = sort(unique(agg$xx))) +
+    scale_y_continuous(limits = c(0, 1), breaks = c(0, 0.5, 1)) +
+    guides(colour = guide_legend(nrow = 2, byrow = TRUE)) +
+    labs(x = if (axe == "gamma") expression("Contamination magnitude" ~ gamma)
+             else expression("Contamination rate" ~ tau ~ "(%)"),
+         y = paste("Mean", metrique), colour = NULL, shape = NULL) +
+    theme_diag()
+  if (axe == "frac" && !is.null(alpha_mcd))   # rupture de ROBPCA (1 - alpha)
+    p <- p + geom_vline(xintercept = 100 * (1 - alpha_mcd), linetype = 3, linewidth = 0.4)
+  p
+}
+sauver_fig(fig_courbe_cas(GAMMAS), "courbe_gamma_cas_6", DOSSIER_IMG, 7, 9)
+sauver_fig(fig_courbe_cas(c(GAMMAS, GAMMAS_EXT)), "courbe_gamma_cas", DOSSIER_IMG, 7, 9)
+```
+
+```{r fig_delta, fig.width=7, fig.height=3.5}
+sauver_fig(fig_delta(deltas_apparies(d, ref = "robclv")), "delta_vs_robclv",
+           DOSSIER_IMG, 7, 3.5)
+```
+
+## Effet du taux (figures 7 et 8)
+
+```{r fig_taux, fig.width=7, fig.height=9}
+sauver_fig(fig_courbe(d, "frac", fixe = GAMMA_TAUX, alpha_mcd = P$alpha),
+           "courbe_taux_ari", DOSSIER_IMG, 7, 3.2)
+sauver_fig(fig_courbe_cas(TAUX, "frac", fixe = GAMMA_TAUX, alpha_mcd = P$alpha),
+           "courbe_taux_cas", DOSSIER_IMG, 7, 9)
+sauver_fig(fig_box_cas_taux(d, "casewise vmin", GAMMA_TAUX, TAUX, "ARI"),
+           "fig7_ari_taux_casewise", DOSSIER_IMG, 7, 9)
+sauver_fig(fig_box_cas_taux(d, "cellwise", GAMMA_TAUX, TAUX, "ARI"),
+           "fig8_ari_taux_cellwise", DOSSIER_IMG, 7, 9)
+```
+
+## Boxplots cas par cas (figures du texte principal)
+
+Une figure par régime : cas en lignes, niveaux de gamma (ou de tau) en colonnes,
+la première colonne étant les données propres. Seules les 8 méthodes comparées
+(pas les variantes od / sd de l'ablation), avec des étiquettes courtes.
+
+```{r fig_box_cas, fig.width=7, fig.height=9}
+COURT <- c("CLV" = "CLV", "CLV-ranks" = "ranks", "CLV-bounded (Huber)" = "Huber",
+           "CLV-bounded (biweight)" = "biweight", "CLV-ROBPCA-local" = "ROBPCA-l",
+           "CLV-ROBPCA-global" = "ROBPCA-g", "CLV-cellPCA-local" = "cellPCA-l",
+           "CLV-cellPCA-global" = "cellPCA-g")
+fig_box_cas <- function(cn, niveaux, axe = c("gamma", "frac"), fixe = NULL, metrique = "ARI") {
+  axe <- match.arg(axe)
+  if (is.null(fixe)) fixe <- if (axe == "gamma") FRAC_REF else GAMMA_TAUX
+  ct <- filter(x, condition == cn, methode %in% METH_COMP)
+  ct <- if (axe == "gamma") filter(ct, abs(frac - fixe) < 1e-9, gamma %in% niveaux)
+        else filter(ct, gamma == fixe, round(100 * frac) %in% round(100 * niveaux))
+  pr <- filter(x, condition == "propre", methode %in% METH_COMP)
+  sym <- if (axe == "gamma") "gamma" else "tau"
+  val <- function(v) if (axe == "gamma") sprintf("%s == %g", sym, v)
+                     else sprintf("%s == '%g %%'", sym, 100 * v)
+  niv <- c("'clean data'", val(niveaux))
+  dd <- rbind(mutate(pr, col = niv[1]),
+              mutate(ct, col = val(if (axe == "gamma") gamma else frac))) %>%
+    mutate(col = factor(col, levels = niv),
+           m = factor(COURT[as.character(label)], levels = COURT))
+  coul <- setNames(couleurs_methodes()[names(COURT)], COURT)
+  ggplot(dd, aes(m, .data[[metrique]], fill = m)) +
+    geom_hline(yintercept = 0, linetype = "dashed", colour = "grey50", linewidth = 0.3) +
+    geom_hline(yintercept = 1, linetype = "dotted", colour = "grey50", linewidth = 0.3) +
+    geom_boxplot(width = 0.6, outlier.size = 0.2, colour = "grey20", linewidth = 0.25) +
+    facet_grid(cas ~ col, labeller = labeller(col = label_parsed)) +
+    scale_fill_manual(values = coul) +
+    scale_y_continuous(breaks = c(0, 0.5, 1)) +
+    labs(x = NULL, y = metrique, fill = NULL) +
+    theme_diag() +
+    theme(legend.position = "none",
+          axis.text.x = element_text(angle = 90, hjust = 1, vjust = 0.5, size = 7),
+          strip.text.y = element_text(angle = 0))
+}
+for (cn in c("casewise vmin", "cellwise")) {
+  r <- if (cn == "cellwise") "cellwise" else "casewise"
+  sauver_fig(fig_box_cas(cn, GAMMAS, "gamma"), paste0("box_gamma_", r), DOSSIER_IMG, 7, 9)
+  sauver_fig(fig_box_cas(cn, GAMMAS_EXT, "gamma"), paste0("box_gamma_", r, "_large"),
+             DOSSIER_IMG, 7, 9)
+  sauver_fig(fig_box_cas(cn, TAUX, "frac", fixe = GAMMA_TAUX), paste0("box_taux_", r),
+             DOSSIER_IMG, 7, 9)
+}
+```
+
+```{r verif_figures}
+figs <- c("fig2_carte_od_sd", "fig3_cercle_acp", "fig4_nuage_first", "fig5_auc",
+          "fig6_poids_moyens", "courbe_gamma_ari_6", "courbe_gamma_ari", "courbe_gamma_cas_6",
+          "courbe_gamma_cas", "delta_vs_robclv",
+          "courbe_taux_ari", "courbe_taux_cas", "fig7_ari_taux_casewise",
+          "fig8_ari_taux_cellwise", "box_gamma_casewise", "box_gamma_cellwise",
+          "box_gamma_casewise_large", "box_gamma_cellwise_large",
+          "box_taux_casewise", "box_taux_cellwise")
+f <- file.path(DOSSIER_IMG, paste0(figs, ".pdf"))
+data.frame(figure = figs, pdf_ko = !file.exists(f) | file.size(f) == 0) %>%
+  kable(caption = "PDF manquants ou vides (TRUE = à relancer)")
+```
+
+# Tableaux LaTeX
+
+Chaque tableau est écrit dans `tables_papier/` avec son environnement, sa légende
+et son label, dans la mise en forme du papier. Gras : meilleure valeur, ex aequo
+compris.
+
+```{r outils_tex}
+f2 <- function(v, dig = 2) sprintf(paste0("%.", dig, "f"), v)
+gras <- function(txt, b) ifelse(b, paste0("\\textbf{", txt, "}"), txt)
+ecrire <- function(lignes, nom) {
+  writeLines(lignes, file.path(DOSSIER_TEX, paste0(nom, ".tex")))
+  cat("\n\n### ", nom, "\n\n```latex\n", paste(lignes, collapse = "\n"), "\n```\n", sep = "")
+}
+
+# Corps "cas x méthode" : une ligne par méthode, une colonne par niveau de `col`,
+# moyenne (écart-type), gras au maximum de chaque (cas, colonne)
+corps_long <- function(dd, col, metrique = "ARI", dig = 2) {
+  g <- dd %>% group_by(k, label, col = .data[[col]]) %>%
+    summarise(mu = mean(.data[[metrique]], na.rm = TRUE),
+              sd = sd(.data[[metrique]], na.rm = TRUE), .groups = "drop") %>%
+    group_by(k, col) %>% mutate(b = round(mu, dig) == max(round(mu, dig))) %>% ungroup() %>%
+    mutate(txt = gras(paste0(f2(mu, dig), " (", f2(sd), ")"), b))
+  cols <- sort(unique(g$col)); out <- character(0)
+  for (kk in sort(unique(g$k))) {
+    gk <- g[g$k == kk, ]; ms <- levels(droplevels(gk$label))
+    for (j in seq_along(ms)) {
+      r <- gk[gk$label == ms[j], ]; r <- r[match(cols, r$col), ]
+      pre <- if (j == 1) sprintf("\\multirow{%d}{*}{\\rotatebox{90}{Case %d}} & %s",
+                                 length(ms), kk, ms[j]) else sprintf("  & %s", ms[j])
+      out <- c(out, paste0(pre, " & ", paste(r$txt, collapse = " & "), " \\\\"))
+    }
+    if (kk < max(g$k)) out <- c(out, "\\midrule")
+  }
+  out
+}
+
+# Corps "cas en ligne, méthodes en colonne", gras au maximum de chaque ligne
+corps_large <- function(dd, metrique, dig) {
+  g <- dd %>% group_by(k, label) %>%
+    summarise(mu = mean(.data[[metrique]], na.rm = TRUE), .groups = "drop") %>%
+    group_by(k) %>% mutate(b = round(mu, dig) == max(round(mu, dig))) %>% ungroup() %>%
+    arrange(k, label)
+  sapply(sort(unique(g$k)), function(kk) {
+    r <- g[g$k == kk, ]
+    paste0("Case ", kk, " & ", paste(gras(f2(r$mu, dig), r$b), collapse = " & "), " \\\\")
+  })
+}
+
+ENTETE_METH <- c(
+  "& & & \\multicolumn{2}{c}{CLV-bounded} & \\multicolumn{2}{c}{CLV-ROBPCA} & \\multicolumn{2}{c}{CLV-cellPCA} \\\\",
+  "\\cmidrule(lr){4-5} \\cmidrule(lr){6-7} \\cmidrule(lr){8-9}",
+  "& CLV & CLV-ranks & Huber & biweight & local & global & local & global \\\\")
+
+xc <- x %>% filter(methode %in% METH_COMP) %>% mutate(label = droplevels(label))
+```
+
+## Choix de la distance (tab:abl-ari, tab:abl-poids)
+
+```{r tab_ablation, results="asis"}
+ab <- c(robclv = "od + sd", robclv_od = "od", robclv_sd = "sd")
+conds <- c("casewise vmin", "casewise vmax", "cellwise")
+a <- x %>% filter(methode %in% names(ab), condition %in% conds,
+                  gamma == GAMMA_REF, abs(frac - FRAC_REF) < 1e-9) %>%
+  group_by(k, condition, methode) %>% summarise(mu = mean(ARI), .groups = "drop")
+lig <- sapply(1:8, function(kk) {
+  v <- unlist(lapply(conds, function(cn) sapply(names(ab), function(m) {
+    t <- f2(a$mu[a$k == kk & a$condition == cn & a$methode == m])
+    gras(t, (cn == "casewise vmin" && m == "robclv_sd") ||
+            (cn == "casewise vmax" && m == "robclv_od" && t != "1.00"))
+  })))
+  paste0("Case ", kk, " & ", paste(v, collapse = " & "), " \\\\")
+})
+ecrire(c(
+  "\\begin{table}[ht]", "\\centering",
+  "\\caption{Mean ARI by weighting distance of CLV-ROBPCA-local and contamination",
+  "condition, at $\\tau = 0.10$ and $\\gamma = 6$ ($100$ replications; $10$",
+  "under casewise $\\mathbf{v}_{\\max}$). Values in bold mark the variant that fails under",
+  "each casewise direction: $sd$ under $\\mathbf{v}_{\\min}$, $od$ under $\\mathbf{v}_{\\max}$. Under",
+  "cellwise contamination, the three variants perform alike and none is marked.}",
+  "\\label{tab:abl-ari}", "\\small", "\\setlength{\\tabcolsep}{4pt}",
+  "\\begin{tabular}{l ccc ccc ccc}", "\\toprule",
+  "& \\multicolumn{3}{c}{casewise $\\mathbf{v}_{\\min}$}",
+  "& \\multicolumn{3}{c}{casewise $\\mathbf{v}_{\\max}$}",
+  "& \\multicolumn{3}{c}{cellwise} \\\\",
+  "\\cmidrule(lr){2-4} \\cmidrule(lr){5-7} \\cmidrule(lr){8-10}",
+  "& od + sd & od & sd & od + sd & od & sd & od + sd & od & sd \\\\", "\\midrule",
+  lig, "\\bottomrule", "\\end{tabular}", "\\end{table}"), "tab_abl_ari")
+
+# poids : vmin et cellwise avec la variante globale, vmax sans
+abp <- c(ab, robclv_global = "global")
+cols_p <- list(`casewise vmin` = names(abp), `casewise vmax` = names(ab),
+               cellwise = names(abp))
+q <- p %>% filter(plan == "ref", methode %in% names(abp)) %>%
+  mutate(k = as.integer(sub("\\D+", "", as.character(cas)))) %>%
+  group_by(k, condition, methode) %>%
+  summarise(Detection = mean(taux_detect, na.rm = TRUE),
+            `False alarm` = mean(taux_fausse_al, na.rm = TRUE),
+            AUC = mean(auc, na.rm = TRUE), .groups = "drop")
+lig <- character(0)
+for (kk in 1:8) {
+  for (ms in c("Detection", "False alarm", "AUC")) {
+    v <- unlist(lapply(names(cols_p), function(cn) sapply(cols_p[[cn]], function(m) {
+      t <- f2(q[[ms]][q$k == kk & q$condition == cn & q$methode == m], 3)
+      gras(t, ms == "AUC" && ((cn == "casewise vmin" && m == "robclv_sd") ||
+                              (cn == "casewise vmax" && m == "robclv_od")))
+    })))
+    pre <- if (ms == "Detection") sprintf(" \\multirow{3}{*}{Case %d} & %s", kk, ms)
+           else sprintf("  & %s", ms)
+    lig <- c(lig, paste0(pre, " & ", paste(v, collapse = " & "), " \\\\"))
+  }
+  if (kk < 8) lig <- c(lig, "\\midrule")
+}
+ecrire(c(
+  "\\begin{table*}[!t]", "\\centering",
+  "\\caption{Weight level diagnostics of the CLV-ROBPCA variants: detection rate,",
+  "false alarm rate and AUC of the outlyingness score, computed within each",
+  "cluster and averaged, at $\\tau = 0.10$ and $\\gamma = 6$. Bold AUC values",
+  "mark the variant that fails under each casewise direction. Under cellwise",
+  "contamination, all variants stay close to chance level ($\\mathrm{AUC}",
+  "\\approx 0.5$) and none is marked.}",
+  "\\label{tab:abl-poids}", "\\scriptsize", "\\setlength{\\tabcolsep}{3pt}",
+  "\\begin{tabular}{ll cccc ccc cccc}", "\\toprule",
+  "& & \\multicolumn{4}{c}{casewise $\\mathbf{v}_{\\min}$}",
+  "& \\multicolumn{3}{c}{casewise $\\mathbf{v}_{\\max}$}",
+  "& \\multicolumn{4}{c}{cellwise} \\\\",
+  "\\cmidrule(lr){3-6} \\cmidrule(lr){7-9} \\cmidrule(lr){10-13}",
+  "& & od + sd & od & sd & global & od + sd & od & sd & od + sd & od & sd & global \\\\",
+  "\\midrule", lig, "\\bottomrule", "\\end{tabular}", "\\end{table*}"), "tab_abl_poids")
+```
+
+## Données propres (tab:ari-propre)
+
+```{r tab_propre, results="asis"}
+ecrire(c(
+  "\\begin{table}[!t]", "\\centering",
+  "\\caption{Mean ARI on clean data over $100$ replications. The best value in",
+  "each row is in bold, ties included.}",
+  "\\label{tab:ari-propre}", "\\scriptsize", "\\setlength{\\tabcolsep}{3pt}",
+  "\\begin{tabular}{l cc cc cc cc}", "\\toprule", ENTETE_METH, "\\midrule",
+  corps_large(filter(xc, condition == "propre"), "ARI", 3),
+  "\\bottomrule", "\\end{tabular}", "\\end{table}"), "tab_ari_propre")
+```
+
+## Effet de l'amplitude : texte principal (gamma 2 à 6) et annexe (8 à 12)
+
+```{r tab_gamma, results="asis"}
+# les deux régimes côte à côte, comme tab:ari-tau
+tab_gamma_tex <- function(gs, label, legende) {
+  dd <- filter(xc, condition %in% c("casewise vmin", "cellwise"),
+               abs(frac - FRAC_REF) < 1e-9, gamma %in% gs) %>%
+    mutate(cg = factor(paste(condition, gamma),
+                       levels = c(paste("casewise vmin", gs), paste("cellwise", gs))))
+  ng <- length(gs)
+  g  <- paste0("$\\gamma=", gs, "$", collapse = " & ")
+  c("\\begin{table*}[p]", "\\centering", paste0("\\caption{", legende, "}"),
+    paste0("\\label{", label, "}"), "\\scriptsize", "\\setlength{\\tabcolsep}{3pt}",
+    "\\renewcommand{\\arraystretch}{0.75}",
+    "\\begin{adjustbox}{max width=\\linewidth, max totalheight=\\textheight}",
+    paste0("\\begin{tabular}{cl ", strrep("c", ng), " ", strrep("c", ng), "}"), "\\toprule",
+    sprintf("& & \\multicolumn{%d}{c}{casewise ($\\mathbf{v}_{\\min}$)} & \\multicolumn{%d}{c}{cellwise} \\\\", ng, ng),
+    sprintf("\\cmidrule(lr){3-%d} \\cmidrule(lr){%d-%d}", 2 + ng, 3 + ng, 2 + 2 * ng),
+    paste0("& & ", g, "\n  & ", g, " \\\\"), "\\midrule",
+    corps_long(dd, "cg"), "\\bottomrule", "\\end{tabular}", "\\end{adjustbox}",
+    "\\end{table*}")
+}
+ecrire(tab_gamma_tex(GAMMAS, "tab:ari-gamma", paste(
+  "Mean ARI (standard deviation) over $100$ replications at $\\tau = 0.10$,",
+  "by method, contamination regime and magnitude $\\gamma$. The best value in",
+  "each (case, regime, $\\gamma$) cell is in bold, ties included.", sep = "\n")),
+  "tab_ari_gamma")
+ecrire(tab_gamma_tex(GAMMAS_EXT, "tab:ari-gamma-large", paste(
+  "Mean ARI (standard deviation) over $100$ replications at $\\tau = 0.10$,",
+  "by method and contamination regime, for $\\gamma \\in \\{8, 10, 12\\}$. The",
+  "best value in each (case, regime, $\\gamma$) cell is in bold, ties included.",
+  sep = "\n")), "tab_ari_gamma_large")
+```
+
+## NMI au point de référence (tab:nmi-ref)
+
+```{r tab_nmi, results="asis"}
+lig <- character(0)
+for (cn in c("casewise vmin", "cellwise")) {
+  l <- corps_large(filter(xc, condition == cn, abs(frac - FRAC_REF) < 1e-9,
+                          gamma == GAMMA_REF), "NMI", 2)
+  nom <- if (cn == "cellwise") "cellwise" else "casewise"
+  l[1] <- paste0(" \\multirow{8}{*}{\\rotatebox{90}{", nom, "}} & ", l[1])
+  l[-1] <- paste0("  & ", l[-1])
+  lig <- c(lig, l, if (cn == "casewise vmin") "\\midrule")
+}
+ecrire(c(
+  "\\begin{table*}[!t]", "\\centering",
+  "\\caption{Mean NMI over $100$ replications at the reference point",
+  "$\\tau = 0.10$, $\\gamma = 6$. The best value in each row is in bold, ties",
+  "included.}", "\\label{tab:nmi-ref}", "\\scriptsize", "\\setlength{\\tabcolsep}{3pt}",
+  "\\begin{tabular}{ll cc cc cc cc}", "\\toprule",
+  "& & & & \\multicolumn{2}{c}{CLV-bounded} & \\multicolumn{2}{c}{CLV-ROBPCA} & \\multicolumn{2}{c}{CLV-cellPCA} \\\\",
+  "\\cmidrule(lr){5-6} \\cmidrule(lr){7-8} \\cmidrule(lr){9-10}",
+  "& & CLV & CLV-ranks & Huber & biweight & local & global & local & global \\\\",
+  "\\midrule", lig, "\\bottomrule", "\\end{tabular}", "\\end{table*}"), "tab_nmi_ref")
+```
+
+## Effet du taux (tab:ari-tau)
+
+```{r tab_tau, results="asis"}
+pct <- paste0("$\\tau=", 100 * TAUX, "\\%$", collapse = " & ")
+tab_tau_tex <- function(g, label) {
+  tt <- filter(xc, gamma == g, condition %in% c("casewise vmin", "cellwise")) %>%
+    mutate(ct = factor(paste(condition, frac),
+                       levels = c(paste("casewise vmin", TAUX), paste("cellwise", TAUX))))
+  c("\\begin{landscape}", "\\begin{table}[p]", "\\centering",
+    "\\caption{Mean ARI (standard deviation) over $100$ replications at",
+    sprintf("$\\gamma = %g$, by method, contamination regime and rate $\\tau$. The best value", g),
+    "in each (case, regime, $\\tau$) cell is in bold, ties included.}",
+    paste0("\\label{", label, "}"), "\\scriptsize", "\\setlength{\\tabcolsep}{3pt}",
+    "\\renewcommand{\\arraystretch}{0.75}",
+    "\\begin{adjustbox}{max width=\\linewidth, max totalheight=1.15\\textheight}",
+    "\\begin{tabular}{cl cccc cccc}", "\\toprule",
+    "& & \\multicolumn{4}{c}{casewise ($\\mathbf{v}_{\\min}$)} & \\multicolumn{4}{c}{cellwise} \\\\",
+    "\\cmidrule(lr){3-6} \\cmidrule(lr){7-10}",
+    paste0("& & ", pct, "\n  & ", pct, " \\\\"), "\\midrule",
+    corps_long(tt, "ct"), "\\bottomrule", "\\end{tabular}", "\\end{adjustbox}",
+    "\\end{table}", "\\end{landscape}")
+}
+ecrire(tab_tau_tex(GAMMA_TAUX, "tab:ari-tau"), "tab_ari_tau")
+# gamma = 2 et 4 : seulement si la grille croisée a été calculée
+for (g in GAMMAS_TAUX_SUP) {
+  # complet = les 8 cas x N_REP réplications pour chaque taux, régime et méthode
+  # (la campagne peut être en cours : un tableau partiel n'est pas écrit)
+  n_att <- length(CAS_RUN) * N_REP * length(METH_COMP)
+  complet <- all(sapply(TAUX, function(t) sapply(c("casewise vmin", "cellwise"), function(cn)
+    sum(xc$gamma == g & abs(xc$frac - t) < 1e-9 & xc$condition == cn) == n_att)))
+  if (complet) {
+    ecrire(tab_tau_tex(g, paste0("tab:ari-tau-g", g)), paste0("tab_ari_tau_g", g))
+    sauver_fig(fig_courbe_cas(TAUX, "frac", fixe = g, alpha_mcd = P$alpha),
+               paste0("courbe_taux_cas_g", g), DOSSIER_IMG, 7, 9)
+    for (cn in c("casewise vmin", "cellwise"))
+      sauver_fig(fig_box_cas(cn, TAUX, "frac", fixe = g),
+                 paste0("box_taux_", if (cn == "cellwise") "cellwise" else "casewise", "_g", g),
+                 DOSSIER_IMG, 7, 9)
+  }
+  else cat("\n\nGrille croisée absente pour gamma =", g, ": tableau non produit.\n")
+}
+```
+
+```{r fin}
+list.files(DOSSIER_TEX)
+```

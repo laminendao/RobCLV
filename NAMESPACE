@@ -1,0 +1,5 @@
+# Provisoire : exporte toutes les fonctions sans point initial.
+# Avant publication, remplacer par des export() ciblés (roxygen2).
+exportPattern("^[^\\.]")
+import(stats, graphics, utils)
+import(cellWise)

@@ -1,0 +1,1183 @@
+---
+title: "Application : foie de souris femelles (données WGCNA), version 5"
+author: "Lamine NDAO"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: true
+    toc_depth: 2
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE,
+                      fig.width = 8, fig.height = 4.5)
+# Tous les chemins sont relatifs à la racine du dépôt RobCLV/.
+# Pour exécuter les chunks à la main dans RStudio, faire d'abord :
+# setwd("~/Library/CloudStorage/OneDrive-Personnel/CNAM/CLV_nonlineaire/RobCLV")
+# On cherche la racine du dépôt (le dossier qui contient setup.R), que le knit
+# parte du dossier du Rmd (application/) ou de la racine (réglage « Current »).
+racine <- if (file.exists("setup.R")) getwd() else normalizePath("..")
+knitr::opts_knit$set(root.dir = racine)
+
+# Enregistrement automatique des figures : chaque figure est écrite en PNG et en
+# PDF dans application/figures_foie_v7/, sous le nom de son chunk
+# (ex. poids_boxplots-1.pdf). Le HTML les affiche aussi. Dossier propre à la v4 :
+# les figures de la v2 et de la v3 ne sont pas touchées.
+# [v7, 30/12/2026] Par rapport à la v6 : section 7.7 ajoutée (composition des groupes
+# de gènes et comparaison avec les modules WGCNA : partitions enregistrées en CSV,
+# correspondance module/groupe, carte de composition). Figures dans figures_foie_v7/.
+# Les calculs des sections précédentes ne changent pas.
+# [v6, 29/12/2026] Par rapport à la v5 : CLV-Zk global retiré des figures (poids,
+# contributions, retraits) ; « WGCNA bicor (moyenne) » devient « WGCNA bicor (mean) » ;
+# figures dans figures_foie_v6/. Les calculs ne changent pas.
+# [v5, 29/12/2026] Par rapport à la v4 : seules les étiquettes des méthodes changent
+# (noms du papier, suffixe -local), figures dans figures_foie_v5/.
+# [v4, 26/12/2026] Par rapport à la v3 : (1) CLV-cellPCA local et global
+# reçoivent les données AVEC leurs valeurs manquantes (cellPCA les traite) ; les
+# autres méthodes gardent l'imputation par la médiane ; (2) le panneau
+# « WGCNA bicor (moyenne) » est remis dans la figure poids_boxplots.
+dir.create(file.path(racine, "application", "figures_foie_v7"), showWarnings = FALSE)
+knitr::opts_chunk$set(fig.path = file.path(racine, "application", "figures_foie_v7", ""),
+                      dev = c("png", "pdf"), dpi = 300)
+```
+
+```{r packages}
+library(ggplot2)
+library(knitr)
+library(rrcov)       # ROBPCA (PcaHubert)
+library(WGCNA)       # adjacency() (critère Z.k), blockwiseModules(), bicovWeights()
+
+theme_set(theme_bw(base_size = 10))   # style sobre pour toutes les figures
+
+# Couleurs de base de R, mêmes couleurs dans tout le document
+couleurs_types <- c(regular = "grey60", "good leverage" = "orange",
+                    orthogonal = "blue", "bad leverage" = "red")
+ordre_types <- names(couleurs_types)
+
+source("setup.R")    # code RobCLV : CLV, RobCLV, RobCLV-global
+P <- params_defaut() # alpha = 0.80, etc.
+
+K    <- NA           # nombre de groupes de gènes : fixé en 1.5, égal au nombre
+                     # de modules WGCNA (gènes grey retirés)
+SEED <- 2026
+
+# Réglages WGCNA du tutoriel I (construction automatique du réseau)
+PUISSANCE      <- 6      # soft threshold beta (choisi dans le tutoriel)
+TAILLE_MIN     <- 30     # taille minimale d'un module
+FUSION_HAUTEUR <- 0.25   # fusion des modules dont les eigengenes sont proches
+MAX_P_OUTLIERS <- 0.05   # bicor : au plus 5 % de valeurs déclassées de chaque
+                         # côté de la médiane, pour chaque gène
+```
+
+# 1. Les données
+
+## 1.1 Source
+
+Les données proviennent de Ghazalpour et al. (2006) : expression du foie de
+**135 souris femelles** issues d'un croisement F2 entre les lignées C57BL/6J et
+C3H/HeJ (fond ApoE−/−), mesurée sur puces Agilent. L'expression est un
+log10-ratio par rapport à un pool de 150 souris. Les données brutes complètes
+sont sur GEO (GSE2814).
+
+Nous utilisons la version des tutoriels WGCNA (Langfelder & Horvath, 2008) :
+les **3 600 gènes les plus connectés**, fichier `LiverFemale3600.csv`.
+
+## 1.2 Chargement
+
+Le fichier a une ligne par gène : 8 colonnes d'annotation des gènes, puis une
+colonne par souris. On retire les annotations et on transpose pour avoir
+**X : une ligne par souris (observation), une colonne par gène (variable)**.
+
+```{r chargement}
+brut <- read.csv("application/data_wgcna/LiverFemale3600.csv", check.names = FALSE)
+dim(brut)                       # 3 600 gènes x 143 colonnes
+names(brut)[1:8]                # les 8 colonnes d'annotation
+
+X <- t(as.matrix(brut[, -(1:8)]))
+colnames(X) <- brut$substanceBXH
+dim(X)                          # souris x gènes
+head(rownames(X))               # noms des souris
+```
+
+## 1.3 Valeurs manquantes
+
+```{r manquantes}
+nb_na <- sum(is.na(X))
+cat("Valeurs manquantes :", nb_na, "sur", length(X),
+    sprintf("(%.2f %%)", 100 * nb_na / length(X)), "\n")
+
+na_par_gene   <- colSums(is.na(X))
+na_par_souris <- rowSums(is.na(X))
+cat("Gènes avec au moins un NA :", sum(na_par_gene > 0), "\n")
+cat("NA par gène : max =", max(na_par_gene), "\n")
+cat("Souris avec au moins un NA :", sum(na_par_souris > 0), "\n")
+cat("NA par souris : max =", max(na_par_souris), "(", names(which.max(na_par_souris)), ")\n")
+```
+
+Les valeurs manquantes sont peu nombreuses. Pour rester simple, chaque valeur
+manquante est remplacée par **la médiane de son gène**, pour toutes les méthodes
+sauf CLV-cellPCA.
+
+**v4** : CLV-cellPCA local et global reçoivent `X_na`, les données **avec** leurs
+valeurs manquantes. cellPCA donne un poids nul à une cellule manquante et
+l'impute à partir du sous-espace robuste.
+
+```{r imputation}
+X_na <- X   # [v4] données brutes, NA compris, pour CLV-cellPCA
+for (j in which(na_par_gene > 0)) {
+  X[is.na(X[, j]), j] <- median(X[, j], na.rm = TRUE)
+}
+sum(is.na(X))   # 0
+```
+
+## 1.5 Gènes grey de WGCNA retirés
+
+**Version 3** : on ne garde que les gènes que WGCNA classe dans un module. Les
+gènes « grey » (étiquette 0) ne sont corrélés fortement à aucun module ; ils
+n'ont pas de groupe naturel et brouillent la comparaison des partitions. WGCNA
+est lancé une fois ici, avec les réglages du tutoriel I (corrélation de
+Pearson), sur toutes les souris. Le nombre de groupes K de CLV et de nos
+méthodes est fixé au **nombre de modules** trouvés, pour comparer à nombre de
+groupes égal.
+
+Toute la suite (exploration, ROBPCA, CLV, WGCNA, nos méthodes) porte sur ces
+gènes seulement.
+
+```{r retrait_grey}
+# Modules WGCNA : même appel dans tout le document (Pearson ou bicor)
+modules <- function(Xm, type_cor) {
+  set.seed(SEED)
+  as.integer(blockwiseModules(Xm, power = PUISSANCE, TOMType = "unsigned",
+                              minModuleSize = TAILLE_MIN, reassignThreshold = 0,
+                              mergeCutHeight = FUSION_HAUTEUR, numericLabels = TRUE,
+                              pamRespectsDendro = FALSE, maxBlockSize = 10000,
+                              corType = type_cor,
+                              maxPOutliers = if (type_cor == "bicor") MAX_P_OUTLIERS else 1,
+                              verbose = 0)$colors)
+}
+
+modules_init <- modules(X, "pearson")
+grey <- modules_init == 0
+cat("Gènes grey retirés :", sum(grey), "sur", ncol(X), "\n")
+table(modules_init[!grey])                 # taille des modules gardés
+
+X <- X[, !grey]
+X_na <- X_na[, !grey]   # [v4] mêmes gènes, même ordre
+cat("Valeurs manquantes gardées pour CLV-cellPCA :", sum(is.na(X_na)), "\n")
+K <- length(unique(modules_init[!grey]))   # nombre de modules
+cat("Gènes gardés :", ncol(X), "| K =", K, "\n")
+```
+
+## 1.4 Description
+
+```{r description}
+cat("Observations (souris) :", nrow(X), "| variables (gènes) :", ncol(X), "\n")
+summary(as.vector(X))                     # distribution de toutes les valeurs
+summary(apply(X, 2, sd))                  # écart-type des gènes
+```
+
+```{r description_graphe, fig.height=3.5}
+ggplot(data.frame(valeur = as.vector(X)), aes(valeur)) +
+  geom_histogram(bins = 100, fill = "grey60") +
+  labs(x = "Expression (log10 ratio)", y = "Count")
+```
+
+# 2. Exploration
+
+## 2.1 Corrélations entre gènes
+
+```{r correlations, fig.height=3.5}
+R <- cor(X)
+r <- R[upper.tri(R)]                       # chaque paire de gènes une fois
+cat("Corrélation médiane :", round(median(r), 3), "\n")
+cat("Part des paires avec |r| > 0.5 :", round(mean(abs(r) > 0.5), 3), "\n")
+
+ggplot(data.frame(r = r), aes(r)) +
+  geom_histogram(bins = 80, fill = "grey60") +
+  labs(x = "Correlation between two genes", y = "Number of pairs")
+```
+
+## 2.2 ACP
+
+ACP classique sur les données centrées réduites.
+
+```{r acp}
+acp <- prcomp(X, center = TRUE, scale. = TRUE)
+inertie <- 100 * acp$sdev^2 / sum(acp$sdev^2)
+round(inertie[1:10], 1)
+round(cumsum(inertie)[1:10], 1)
+```
+
+```{r acp_eboulis, fig.height=3}
+ggplot(data.frame(axe = 1:10, inertie = inertie[1:10]), aes(axe, inertie)) +
+  geom_col(fill = "grey60") +
+  scale_x_continuous(breaks = 1:10) +
+  labs(x = "Component", y = "% of variance")
+```
+
+```{r acp_plans, fig.width=9, fig.height=4.5}
+d_acp <- data.frame(nom = rownames(X), PC1 = acp$x[, 1], PC2 = acp$x[, 2], PC3 = acp$x[, 3])
+
+ggplot(d_acp, aes(PC1, PC2, label = nom)) + geom_text(size = 2.2) +
+  labs(x = sprintf("PC1 (%.1f %%)", inertie[1]), y = sprintf("PC2 (%.1f %%)", inertie[2]))
+
+ggplot(d_acp, aes(PC1, PC3, label = nom)) + geom_text(size = 2.2) +
+  labs(x = sprintf("PC1 (%.1f %%)", inertie[1]), y = sprintf("PC3 (%.1f %%)", inertie[3]))
+```
+
+# 3. Souris atypiques : ce que dit la littérature (WGCNA)
+
+Deux procédures ont été proposées par les auteurs de WGCNA :
+
+- **Le tutoriel I de WGCNA** (Langfelder & Horvath) : classification
+  hiérarchique des souris (distance euclidienne, lien moyen). L'arbre est coupé
+  à une hauteur **choisie à l'œil, 15**, pour retirer la souris qui s'en détache :
+  **F2_221**.
+- **Le livre de Horvath (2011, chapitre 12)** : réseau des échantillons et
+  connectivité standardisée **Z.k**. Une souris est atypique si Z.k < −2,5 (seuil
+  habituel) ; F2_221 est décrite comme très atypique (Z.k < −5) et retirée. Les
+  autres souris sous −2,5 sont jugées suspectes mais conservées.
+
+L'article d'origine (Ghazalpour et al., 2006) ne mentionne aucune souris retirée.
+
+## 3.1 Arbre des échantillons (tutoriel I)
+
+```{r arbre, fig.width=10, fig.height=4.5}
+arbre <- hclust(dist(X), method = "average")
+plot(arbre, labels = rownames(X), cex = 0.5, xlab = "", sub = "",
+     main = "")
+abline(h = 15, col = "red", lty = 2)
+
+groupes <- cutree(arbre, h = 15)
+groupe_principal <- as.integer(names(which.max(table(groupes))))
+outlier_arbre <- groupes != groupe_principal
+rownames(X)[outlier_arbre]       # souris isolées au-dessus de 15
+```
+
+## 3.2 Connectivité standardisée Z.k (livre de Horvath)
+
+Chaque paire de souris reçoit une proximité a = 1 − (d / d_max)², où d est leur
+distance euclidienne. La connectivité k d'une souris est la somme de ses
+proximités aux autres ; Z.k est k standardisée. Une souris peu connectée aux
+autres (Z.k très négatif) est atypique.
+
+```{r zk, fig.height=3.5}
+A  <- adjacency(t(X), type = "distance")   # proximité entre souris
+k  <- colSums(A) - 1                       # on retire la proximité à soi-même (= 1)
+Zk <- as.numeric(scale(k))
+names(Zk) <- rownames(X)
+
+sort(Zk)[1:10]                             # les 10 souris les moins connectées
+outlier_zk25 <- Zk < -2.5
+outlier_zk5  <- Zk < -5
+cat("Z.k < -2.5 :", names(Zk)[outlier_zk25], "\n")
+cat("Z.k < -5   :", names(Zk)[outlier_zk5], "\n")
+
+ggplot(data.frame(nom = names(Zk), Zk = Zk, rang = rank(Zk)), aes(rang, Zk, label = nom)) +
+  geom_point(size = 1) +
+  geom_hline(yintercept = c(-2.5, -5), linetype = 2, colour = c("orange", "red")) +
+  geom_text(data = function(d) subset(d, Zk < -2.5), size = 2.3, hjust = -0.2) +
+  labs(x = "Mice (sorted)", y = "Z.k")
+```
+
+# 4. Souris atypiques : ROBPCA
+
+ROBPCA (Hubert et al., 2005) sur les données centrées réduites. Chaque souris
+reçoit une distance de score (sd, éloignement dans le sous-espace principal) et
+une distance orthogonale (od, éloignement au sous-espace). Les seuils sont
+√χ²(k; 0.975) pour sd et celui de Hubert et al. pour od.
+
+```{r robpca}
+set.seed(SEED)
+rob <- PcaHubert(scale(X), alpha = 0.75)   # réglages par défaut de rrcov
+cat("Composantes retenues :", rob@k, "\n")
+
+type_robpca <- ifelse(rob@sd > rob@cutoff.sd & rob@od > rob@cutoff.od, "bad leverage",
+               ifelse(rob@sd > rob@cutoff.sd, "good leverage",
+               ifelse(rob@od > rob@cutoff.od, "orthogonal", "regular")))
+names(type_robpca) <- rownames(X)
+table(type_robpca)
+outlier_robpca <- type_robpca != "regular"
+```
+
+```{r robpca_carte, fig.width=7, fig.height=5.5}
+d_rob <- data.frame(nom = rownames(X), sd = rob@sd, od = rob@od, type = type_robpca)
+ggplot(d_rob, aes(sd, od, colour = type)) +
+  geom_point(size = 1.5) +
+  geom_vline(xintercept = rob@cutoff.sd, linetype = 2) +
+  geom_hline(yintercept = rob@cutoff.od, linetype = 2) +
+  geom_text(data = subset(d_rob, type != "regular"), aes(label = nom),
+            size = 2.3, vjust = -0.7, show.legend = FALSE) +
+  scale_colour_manual(values = couleurs_types) +
+  labs(x = "Score distance (sd)", y = "Orthogonal distance (od)", colour = NULL)
+```
+
+## 4.1 Comparaison des détections
+
+```{r comparaison_detections}
+detections <- data.frame(
+  souris        = rownames(X),
+  arbre_15      = outlier_arbre,
+  Zk            = round(Zk, 2),
+  Zk_inf_2.5    = outlier_zk25,
+  Zk_inf_5      = outlier_zk5,
+  robpca        = type_robpca)
+
+# souris signalées par au moins une approche, triées par Z.k
+signalees <- subset(detections, arbre_15 | Zk_inf_2.5 | robpca != "regular")
+kable(signalees[order(signalees$Zk), ], row.names = FALSE)
+
+# croisement Z.k (< -2.5) / ROBPCA
+table(Zk_inf_2.5 = outlier_zk25, robpca_atypique = outlier_robpca)
+
+# lien continu : une souris peu connectée (Z.k faible) a-t-elle une grande od ?
+cor(Zk, rob@od, method = "spearman")
+```
+
+# 5. CLV classique
+
+## 5.1 Partition
+
+```{r clv}
+set.seed(SEED)
+part_clv <- run_methode("clv", X, K, P)$part
+table(part_clv)                            # taille des groupes de gènes
+```
+
+## 5.2 Poids et influence des souris atypiques
+
+CLV classique donne **le même poids (1) à toutes les souris**. Une souris
+atypique peut donc peser lourd dans une composante latente. On mesure la
+**contribution** de chaque souris à chaque composante : la part de la variance
+de la composante qui vient de cette souris (contribution moyenne : 1/135).
+
+```{r clv_contributions}
+Xs <- scale(X)
+contribution <- matrix(NA, nrow(X), K, dimnames = list(rownames(X), paste0("G", 1:K)))
+for (g in 1:K) {
+  Xg <- Xs[, part_clv == g, drop = FALSE]
+  t_g <- svd(Xg, nu = 1, nv = 0)$u[, 1]    # composante latente du groupe g (norme 1)
+  contribution[, g] <- t_g^2               # contributions des souris (somme = 1)
+}
+contrib_max <- apply(contribution, 1, max)  # plus forte contribution de chaque souris
+
+cat("Contribution moyenne d'une souris :", round(1 / nrow(X), 4), "\n")
+head(sort(contrib_max, decreasing = TRUE), 10)
+
+# dans quel groupe F2_221 pèse-t-elle le plus, et combien ?
+round(contribution["F2_221", ], 3)
+```
+
+```{r clv_contributions_graphe, fig.height=3.5}
+d_contrib <- data.frame(nom = rownames(X), contrib_max = contrib_max,
+                        atypique = ifelse(outlier_robpca, "ROBPCA outlier", "regular"))
+ggplot(d_contrib, aes(reorder(nom, -contrib_max), contrib_max, fill = atypique)) +
+  geom_col() +
+  geom_hline(yintercept = 1 / nrow(X), linetype = 2) +
+  scale_fill_manual(values = c("ROBPCA outlier" = "red", regular = "grey60")) +
+  labs(x = "Mouse", y = "Largest contribution", fill = NULL) +
+  theme(axis.text.x = element_text(angle = 90, size = 4))
+```
+
+## 5.3 La partition change-t-elle sans les souris atypiques ?
+
+```{r clv_sans_outliers}
+set.seed(SEED)
+part_clv_sans221 <- run_methode("clv", X[rownames(X) != "F2_221", ], K, P)$part
+set.seed(SEED)
+part_clv_sansrob <- run_methode("clv", X[!outlier_robpca, ], K, P)$part
+
+cat("ARI CLV (toutes) vs CLV (sans F2_221)          :",
+    round(safe_ari(part_clv, part_clv_sans221), 3), "\n")
+cat("ARI CLV (toutes) vs CLV (sans atypiques ROBPCA) :",
+    round(safe_ari(part_clv, part_clv_sansrob), 3), "\n")
+```
+
+# 6. WGCNA
+
+WGCNA (Langfelder & Horvath, 2008) construit un réseau entre gènes à partir des
+corrélations, |cor|^β, puis une similarité topologique (TOM), et découpe l'arbre
+des gènes en **modules**. Les gènes qui n'entrent dans aucun module sont mis dans
+le module « grey » (étiquette 0). Le nombre de modules n'est pas fixé à l'avance.
+
+Deux versions :
+
+- **WGCNA classique** : corrélation de Pearson (réglages du tutoriel I) ;
+- **WGCNA robuste** : corrélation **bicor** (biweight midcorrelation) avec
+  `maxPOutliers = 0.05`. C'est la robustesse proposée par WGCNA : chaque valeur
+  d'un gène reçoit un poids selon son écart à la médiane (en MAD). Elle agit
+  **gène par gène**, pas sur les souris entières.
+
+## 6.1 Modules
+
+```{r wgcna_modules}
+set.seed(SEED)
+res_wgcna <- blockwiseModules(X, power = PUISSANCE, TOMType = "unsigned",
+                              minModuleSize = TAILLE_MIN, reassignThreshold = 0,
+                              mergeCutHeight = FUSION_HAUTEUR, numericLabels = TRUE,
+                              pamRespectsDendro = FALSE, maxBlockSize = 10000,
+                              verbose = 0)
+part_wgcna <- as.integer(res_wgcna$colors)
+
+set.seed(SEED)
+res_wgcna_bicor <- blockwiseModules(X, power = PUISSANCE, TOMType = "unsigned",
+                                    minModuleSize = TAILLE_MIN, reassignThreshold = 0,
+                                    mergeCutHeight = FUSION_HAUTEUR, numericLabels = TRUE,
+                                    pamRespectsDendro = FALSE, maxBlockSize = 10000,
+                                    corType = "bicor", maxPOutliers = MAX_P_OUTLIERS,
+                                    verbose = 0)
+part_wgcna_bicor <- as.integer(res_wgcna_bicor$colors)
+
+cat("WGCNA classique : ", length(setdiff(unique(part_wgcna), 0)), "modules |",
+    sum(part_wgcna == 0), "gènes grey\n")
+cat("WGCNA bicor     : ", length(setdiff(unique(part_wgcna_bicor), 0)), "modules |",
+    sum(part_wgcna_bicor == 0), "gènes grey\n")
+table(part_wgcna)                          # taille des modules (0 = grey)
+
+# ressemblance entre WGCNA et CLV classique (sur les gènes hors grey de WGCNA)
+hors_grey <- part_wgcna != 0
+cat("ARI WGCNA vs WGCNA bicor :", round(safe_ari(part_wgcna, part_wgcna_bicor), 3), "\n")
+cat("ARI WGCNA vs CLV (gènes hors grey) :",
+    round(safe_ari(part_wgcna[hors_grey], part_clv[hors_grey]), 3), "\n")
+```
+
+## 6.2 Comment WGCNA pondère les souris atypiques
+
+WGCNA classique donne le même poids à toutes les souris, comme CLV. Avec bicor,
+chaque **valeur** (souris, gène) reçoit un poids entre 0 et 1. Pour comparer avec
+nos méthodes, on résume chaque souris par la **moyenne de ses poids sur tous les
+gènes** et par la **part des gènes où elle est fortement déclassée** (poids < 0,5).
+
+```{r wgcna_poids}
+W_bicor <- bicovWeights(X, maxPOutliers = MAX_P_OUTLIERS)   # souris x gènes
+poids_bicor <- data.frame(
+  souris        = rownames(X),
+  type_robpca   = type_robpca,
+  Zk            = round(Zk, 2),
+  bicor_moyen   = round(rowMeans(W_bicor), 3),
+  part_inf_0.5  = round(rowMeans(W_bicor < 0.5), 3))
+
+aggregate(cbind(bicor_moyen, part_inf_0.5) ~ type_robpca, data = poids_bicor,
+          FUN = function(v) round(mean(v), 3))
+
+atyp_bicor <- poids_bicor[poids_bicor$type_robpca != "regular" | poids_bicor$Zk < -2.5, ]
+kable(atyp_bicor[order(atyp_bicor$Zk), ], row.names = FALSE,
+      caption = "Poids bicor des souris atypiques (triées par Z.k)")
+```
+
+## 6.3 Les modules changent-ils sans les souris atypiques ?
+
+```{r wgcna_sans_outliers}
+part_wgcna_sans221       <- modules(X[rownames(X) != "F2_221", ], "pearson")
+part_wgcna_sansrob       <- modules(X[!outlier_robpca, ], "pearson")
+part_wgcna_bicor_sans221 <- modules(X[rownames(X) != "F2_221", ], "bicor")
+part_wgcna_bicor_sansrob <- modules(X[!outlier_robpca, ], "bicor")
+
+cat("WGCNA       : ARI toutes vs sans F2_221 =",
+    round(safe_ari(part_wgcna, part_wgcna_sans221), 3),
+    "| vs sans atypiques ROBPCA =", round(safe_ari(part_wgcna, part_wgcna_sansrob), 3), "\n")
+cat("WGCNA bicor : ARI toutes vs sans F2_221 =",
+    round(safe_ari(part_wgcna_bicor, part_wgcna_bicor_sans221), 3),
+    "| vs sans atypiques ROBPCA =", round(safe_ari(part_wgcna_bicor, part_wgcna_bicor_sansrob), 3), "\n")
+```
+
+# 7. Nos méthodes
+
+Réglages retenus pour le papier : poids à la puissance **p = 1**, **une
+composante** dans la ROBPCA de chaque groupe (k = 1), garde-fou de
+l'initialisation sur n. Chaque méthode est initialisée par son propre
+estimateur robuste : ROBPCA pour RobCLV, cellPCA pour CLV-cellPCA, les poids
+Z.k pour CLV-Zk.
+
+| Identifiant | Méthode | Poids |
+|---|---|---|
+| `robclv` | RobCLV local | ROBPCA dans chaque groupe de gènes : un poids par souris et par groupe |
+| `robclv_global` | RobCLV global | ROBPCA une fois sur tous les gènes : un poids par souris |
+| `cellpca_local` | CLV-cellPCA local | cellPCA (k = 1) dans chaque groupe : un poids par souris et par groupe, et un poids par cellule |
+| `cellpca_global` | CLV-cellPCA global | cellPCA une fois sur tous les gènes, cellules suspectes imputées, puis CLV classique |
+| `clv_zk_global` | CLV-Zk global | Z.k de WGCNA calculé une fois sur tous les gènes : un poids par souris |
+
+CLV-cellPCA est l'analogue **cellule par cellule** de RobCLV : une souris peut
+être déclassée sur quelques gènes seulement, comme avec bicor. CLV-Zk global
+utilise directement le critère de détection de la littérature WGCNA (section
+3.2) pour pondérer les souris : w_i = 1 si Z_i ≥ −2,5, sinon 2,5 / |Z_i|.
+
+## 7.1 Partitions
+
+CLV-cellPCA est lent : on affiche le temps de calcul de chaque méthode.
+
+```{r nos_partitions}
+# Moteur v7.0 pour CLV-cellPCA global, chargé dans un environnement à part
+# (il redéfinit les mêmes fonctions que le moteur principal)
+env_v70 <- new.env(parent = globalenv())
+sys.source("simulations/moteurs/CLV_kmeans_cellpca_global.R", envir = env_v70)
+
+# CLV-cellPCA global : même appel que run_methode("cellpca_global"), mais on garde
+# l'objet complet pour lire les poids de cellPCA ($cellpca)
+clv_cellpca_global <- function(Xm) {
+  set.seed(SEED)
+  env_v70$CLV_kmeans(X = Xm, K = K, nstart = 1, robust = TRUE, alpha = P$alpha,
+                     init_robust = TRUE, method = 1, strategy = "none",
+                     robust_type = "cellpca", iter.max = P$iter_max)
+}
+
+METHODES_NOS <- c("CLV-ROBPCA-local"       = "robclv",
+                  "CLV-ROBPCA-global"      = "robclv_global",
+                  "CLV-cellPCA-local"  = "cellpca_local",
+                  "CLV-Zk global"      = "clv_zk_global")
+res_nos <- list(); temps <- c()
+for (nom in names(METHODES_NOS)) {
+  set.seed(SEED)
+  # [v4] CLV-cellPCA reçoit les données avec NA
+  Xin <- if (startsWith(METHODES_NOS[nom], "cellpca")) X_na else X
+  temps[nom] <- system.time(
+    res_nos[[nom]] <- run_methode(METHODES_NOS[nom], Xin, K, P))["elapsed"]
+}
+temps["CLV-cellPCA-global"] <- system.time(res_cell_global <- clv_cellpca_global(X_na))["elapsed"]
+part_cell_global <- as.integer(res_cell_global$clusters[2, ])
+round(temps / 60, 1)   # minutes
+
+toutes_parts <- c(list("CLV" = part_clv),
+                  lapply(res_nos, function(r) r$part),
+                  list("CLV-cellPCA-global" = part_cell_global))
+
+# ressemblance avec CLV classique et avec les modules WGCNA (gènes hors grey)
+data.frame(methode      = names(toutes_parts),
+           ARI_vs_CLV   = round(sapply(toutes_parts, safe_ari, vrai = part_clv), 3),
+           ARI_vs_WGCNA = round(sapply(toutes_parts, function(p)
+                            safe_ari(p[hors_grey], part_wgcna[hors_grey])), 3),
+           row.names = NULL)
+```
+
+## 7.2 Une composante suffit-elle ?
+
+Pour chaque groupe de gènes de RobCLV local, part de variance portée par la 1re
+composante, et par les 3 premières.
+
+```{r unidimensionnalite}
+part_loc <- res_nos[["CLV-ROBPCA-local"]]$part
+uni <- data.frame()
+for (g in 1:K) {
+  Xg <- scale(X[, part_loc == g, drop = FALSE])
+  vp <- svd(Xg, nu = 0, nv = 0)$d^2
+  uni <- rbind(uni, data.frame(groupe = g, nb_genes = ncol(Xg),
+                               part_CP1 = round(vp[1] / sum(vp), 3),
+                               part_CP1_a_3 = round(sum(vp[1:min(3, length(vp))]) / sum(vp), 3)))
+}
+kable(uni, caption = "Part de variance des premières composantes, par groupe de gènes")
+summary(uni$part_CP1)
+```
+
+## 7.3 Poids des souris
+
+Les poids sont recalculés sur la partition finale de chaque méthode :
+
+- **RobCLV local** : `poids_locaux_vraie_partition()`, un poids par souris et
+  par groupe ; chaque souris est résumée par son poids **minimal** sur les K
+  groupes.
+- **RobCLV global** et **CLV-Zk global** : un seul poids par souris, renvoyé
+  par la méthode.
+- **CLV-cellPCA local** : cellPCA (k = 1) relancé sur chaque groupe de sa
+  partition finale ; `weights_r` donne un poids par souris et par groupe
+  (résumé par le minimum), `weights_c` un poids par cellule.
+- **CLV-cellPCA global** : poids de l'unique cellPCA, lus dans l'objet renvoyé.
+
+```{r nos_poids}
+# RobCLV local
+W_loc <- poids_locaux_vraie_partition(X, res_nos[["CLV-ROBPCA-local"]]$part, P$alpha, "both",
+                                      puiss = 1, k_local = 1, hybride = FALSE)
+dimnames(W_loc) <- list(rownames(X), paste0("G", 1:K))
+
+# CLV-cellPCA local : cellPCA relancé dans chaque groupe de sa partition
+part_cell_local <- res_nos[["CLV-cellPCA-local"]]$part
+W_cell  <- matrix(1, nrow(X), K, dimnames = list(rownames(X), paste0("G", 1:K)))
+Wc_cell <- matrix(1, nrow(X), ncol(X), dimnames = dimnames(X))   # poids des cellules
+U_cell  <- matrix(NA, nrow(X), K)                                # composantes latentes
+for (g in 1:K) {
+  genes <- which(part_cell_local == g)
+  if (length(genes) < 2) next
+  fit <- tryCatch(cellPCA(X_na[, genes, drop = FALSE], k = 1, trace = FALSE, max_iter = 100),  # [v4]
+                  error = function(e) NULL)
+  if (is.null(fit)) { message("cellPCA a échoué dans le groupe ", g); next }
+  W_cell[, g] <- fit$weights_r
+  U_cell[, g] <- fit$U[, 1]
+  if (ncol(fit$weights_c) == length(genes)) Wc_cell[, genes] <- fit$weights_c
+}
+
+# CLV-cellPCA global : poids de l'unique cellPCA (colonnes gardées : col_ok)
+fit_g   <- res_cell_global$cellpca
+col_ok  <- res_cell_global$param$cellpca_col_ok
+Wc_glob <- matrix(1, nrow(X), ncol(X), dimnames = dimnames(X))
+Wc_glob[, col_ok] <- fit_g$weights_c
+# [v4] une cellule manquante a un poids nul dans cellPCA : on la met à NA pour
+# que les parts de cellules déclassées ne portent que sur les cellules observées
+Wc_cell[is.na(X_na)] <- NA
+Wc_glob[is.na(X_na)] <- NA
+
+# CLV-Zk global : Z.k recalculé sur les gènes standardisés, comme dans la méthode
+zk_nous <- poids_zk_global(scale(X))
+cat("Corrélation entre ce Z.k et celui de la section 3.2 :",
+    round(cor(zk_nous$Z, Zk), 3), "\n")
+
+poids <- data.frame(
+  souris             = rownames(X),
+  type_robpca        = type_robpca,
+  Zk                 = round(Zk, 2),
+  RobCLV_local       = round(apply(W_loc, 1, min), 3),
+  RobCLV_global      = round(res_nos[["CLV-ROBPCA-global"]]$poids, 3),
+  CLV_cellPCA_local  = round(apply(W_cell, 1, min), 3),
+  CLV_cellPCA_global = round(fit_g$weights_r, 3),
+  CLV_Zk_global      = round(res_nos[["CLV-Zk global"]]$poids, 3),
+  # cellules : part des gènes où la souris est fortement déclassée (poids < 0,5)
+  cellPCA_local_cellules  = round(rowMeans(Wc_cell < 0.5, na.rm = TRUE), 3),
+  cellPCA_global_cellules = round(rowMeans(Wc_glob < 0.5, na.rm = TRUE), 3),
+  bicor_cellules          = round(rowMeans(W_bicor < 0.5), 3),
+  # [v4] poids moyen des cellules bicor (panneau remis dans poids_boxplots)
+  WGCNA_bicor_moyen       = round(rowMeans(W_bicor), 3))
+
+colonnes_souris <- c("RobCLV_local", "RobCLV_global", "CLV_cellPCA_local",
+                     "CLV_cellPCA_global", "CLV_Zk_global")
+colonnes_cellules <- c("cellPCA_local_cellules", "cellPCA_global_cellules", "bicor_cellules")
+
+# poids moyens par type de souris
+aggregate(poids[, c(colonnes_souris, colonnes_cellules)],
+          by = list(type = poids$type_robpca), FUN = function(v) round(mean(v), 3))
+
+# les souris signalées par la littérature ou par ROBPCA
+atypiques <- poids[poids$type_robpca != "regular" | poids$Zk < -2.5, ]
+kable(atypiques[order(atypiques$Zk), ], row.names = FALSE,
+      caption = "Poids des souris atypiques (triées par Z.k)")
+
+# nombre de souris pénalisées par méthode
+sapply(poids[, colonnes_souris],
+       function(w) c(poids_inf_1 = sum(w < 1 - 1e-8), poids_inf_0.5 = sum(w < 0.5)))
+
+# F2_221 dans chaque groupe de gènes (RobCLV local, CLV-cellPCA local)
+round(rbind("CLV-ROBPCA-local" = W_loc["F2_221", ], "CLV-cellPCA-local" = W_cell["F2_221", ]), 3)
+
+# F2_221 : nombre de cellules à 1 et à 0 avec cellPCA, et avec bicor
+c(cellPCA_global_egal_1 = sum(Wc_glob["F2_221", ] == 1, na.rm = TRUE),   # [v4] na.rm
+  cellPCA_global_nul    = sum(Wc_glob["F2_221", ] == 0, na.rm = TRUE),
+  cellPCA_local_egal_1  = sum(Wc_cell["F2_221", ] == 1, na.rm = TRUE),
+  cellPCA_local_nul     = sum(Wc_cell["F2_221", ] == 0, na.rm = TRUE),
+  bicor_nul             = sum(W_bicor["F2_221", ] == 0))
+```
+
+## 7.4 Figures des poids
+
+Poids par souris, par type ROBPCA. Triangle noir : F2_221. Pour les méthodes
+locales, poids minimal sur les K groupes de gènes. **v4** : pour WGCNA bicor,
+poids moyen des cellules de la souris (comme en v2).
+
+```{r poids_boxplots, fig.width=12, fig.height=3.8}
+noms_souris <- c(RobCLV_local = "CLV-ROBPCA-local", RobCLV_global = "CLV-ROBPCA-global",
+                 CLV_cellPCA_local = "CLV-cellPCA-local",
+                 CLV_cellPCA_global = "CLV-cellPCA-global",
+                 WGCNA_bicor_moyen = "WGCNA bicor (mean)")   # [v6] sans CLV-Zk global   # [v4] panneau remis
+d_box <- data.frame()
+for (cl in names(noms_souris))
+  d_box <- rbind(d_box, data.frame(methode = noms_souris[cl], souris = poids$souris,
+                                   type = poids$type_robpca, w = poids[[cl]]))
+d_box$methode <- factor(d_box$methode, levels = noms_souris)
+d_box$type    <- factor(d_box$type, levels = ordre_types)
+
+ggplot(d_box, aes(type, w, fill = type)) +
+  geom_boxplot(outlier.shape = NA, alpha = 0.6) +
+  geom_jitter(width = 0.15, size = 0.7, alpha = 0.6) +
+  geom_point(data = subset(d_box, souris == "F2_221"), colour = "black", size = 2.5,
+             shape = 17) +
+  facet_wrap(~ methode, nrow = 1) +
+  scale_fill_manual(values = couleurs_types) +
+  labs(x = NULL, y = "Observation weight") +
+  theme(legend.position = "none", axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+Poids des cellules : part des gènes où la souris est fortement déclassée
+(poids de cellule < 0,5), par type ROBPCA.
+
+```{r cellules_boxplots, fig.width=8, fig.height=3.8}
+noms_cellules <- c(bicor_cellules = "WGCNA bicor",
+                   cellPCA_local_cellules = "cellPCA (CLV-cellPCA-local)",
+                   cellPCA_global_cellules = "cellPCA (CLV-cellPCA-global)")
+d_cel <- data.frame()
+for (cl in names(noms_cellules))
+  d_cel <- rbind(d_cel, data.frame(methode = noms_cellules[cl], souris = poids$souris,
+                                   type = poids$type_robpca, part = poids[[cl]]))
+d_cel$methode <- factor(d_cel$methode, levels = noms_cellules)
+d_cel$type    <- factor(d_cel$type, levels = ordre_types)
+
+ggplot(d_cel, aes(type, part, fill = type)) +
+  geom_boxplot(outlier.shape = NA, alpha = 0.6) +
+  geom_jitter(width = 0.15, size = 0.7, alpha = 0.6) +
+  geom_point(data = subset(d_cel, souris == "F2_221"), colour = "black", size = 2.5,
+             shape = 17) +
+  facet_wrap(~ methode, nrow = 1) +
+  scale_fill_manual(values = couleurs_types) +
+  scale_y_continuous(labels = function(v) paste0(100 * v, " %")) +
+  labs(x = NULL, y = "Share of downweighted cells") +
+  theme(legend.position = "none", axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+Tous les poids locaux (135 souris × K groupes), par type ROBPCA.
+
+```{r poids_locaux_boxplots, fig.width=7, fig.height=3.8}
+d_loc <- rbind(
+  data.frame(methode = "CLV-ROBPCA-local",      type = rep(type_robpca, K), w = as.vector(W_loc)),
+  data.frame(methode = "CLV-cellPCA-local", type = rep(type_robpca, K), w = as.vector(W_cell)))
+d_loc$type    <- factor(d_loc$type, levels = ordre_types)
+d_loc$methode <- factor(d_loc$methode, levels = c("CLV-ROBPCA-local", "CLV-cellPCA-local"))
+
+ggplot(d_loc, aes(type, w, fill = type)) +
+  geom_boxplot(alpha = 0.6, outlier.size = 0.5) +
+  facet_wrap(~ methode) +
+  scale_fill_manual(values = couleurs_types) +
+  labs(x = NULL, y = "Local weight (mouse, cluster)") +
+  theme(legend.position = "none", axis.text.x = element_text(angle = 45, hjust = 1))
+
+# médiane des poids locaux et part des groupes où la souris est pénalisée, par type
+aggregate(cbind(med_RobCLV = apply(W_loc, 1, median), med_cellPCA = apply(W_cell, 1, median),
+                part_RobCLV = rowMeans(W_loc < 1 - 1e-8),
+                part_cellPCA = rowMeans(W_cell < 1 - 1e-8)) ~ type_robpca,
+          FUN = function(v) round(median(v), 2))
+round(c(RobCLV_orth = median(W_loc[type_robpca == "orthogonal", ]),
+        RobCLV_bad  = median(W_loc[type_robpca == "bad leverage", ]),
+        cellPCA_orth = median(W_cell[type_robpca == "orthogonal", ]),
+        cellPCA_bad  = median(W_cell[type_robpca == "bad leverage", ])), 2)
+```
+
+Poids locaux des souris atypiques dans chaque groupe (souris triées par Z.k).
+Les groupes de RobCLV local et de CLV-cellPCA local ne sont pas les mêmes.
+
+```{r poids_carte, fig.width=9, fig.height=6}
+souris_atyp <- unique(atypiques$souris[order(atypiques$Zk)])
+d_carte <- rbind(
+  data.frame(methode = "CLV-ROBPCA-local",
+             souris = rep(souris_atyp, K), groupe = rep(colnames(W_loc), each = length(souris_atyp)),
+             w = as.vector(W_loc[souris_atyp, ])),
+  data.frame(methode = "CLV-cellPCA-local",
+             souris = rep(souris_atyp, K), groupe = rep(colnames(W_cell), each = length(souris_atyp)),
+             w = as.vector(W_cell[souris_atyp, ])))
+d_carte$souris  <- factor(d_carte$souris, levels = rev(souris_atyp))
+d_carte$groupe  <- factor(d_carte$groupe, levels = paste0("G", 1:K))
+d_carte$methode <- factor(d_carte$methode, levels = c("CLV-ROBPCA-local", "CLV-cellPCA-local"))
+
+ggplot(d_carte, aes(groupe, souris, fill = w)) +
+  geom_tile(colour = "white") +
+  scale_fill_gradient(low = "red", high = "white", limits = c(0, 1), name = "Weight") +
+  facet_wrap(~ methode) +
+  labs(x = "Cluster of genes", y = NULL) +
+  theme(axis.text.x = element_text(angle = 90, vjust = 0.5), axis.text.y = element_text(size = 6))
+```
+
+Poids des méthodes globales contre Z.k (une souris = un point).
+
+```{r poids_zk, fig.width=9, fig.height=3.5}
+d_zk <- rbind(
+  data.frame(methode = "CLV-ROBPCA-local (min)", Zk = poids$Zk, w = poids$RobCLV_local,
+             type = poids$type_robpca, souris = poids$souris),
+  data.frame(methode = "CLV-ROBPCA-global", Zk = poids$Zk, w = poids$RobCLV_global,
+             type = poids$type_robpca, souris = poids$souris))   # [v6] sans CLV-Zk global
+d_zk$methode <- factor(d_zk$methode, levels = unique(d_zk$methode))
+ggplot(d_zk, aes(Zk, w, colour = type, label = souris)) +
+  geom_point(size = 1.3) +
+  geom_text(data = subset(d_zk, w < 0.4 | Zk < -2.5), size = 2, vjust = -0.7,
+            show.legend = FALSE) +
+  geom_vline(xintercept = -2.5, linetype = 2, colour = "grey50") +
+  facet_wrap(~ methode) +
+  scale_colour_manual(values = couleurs_types) +
+  labs(x = "Z.k (WGCNA)", y = "Observation weight", colour = NULL) +
+  theme(legend.position = "bottom")
+```
+
+Poids des cellules de F2_221 (une par gène).
+
+```{r poids_cellules_221, fig.width=8, fig.height=3}
+d_cel221 <- rbind(data.frame(methode = "WGCNA bicor",      w = W_bicor["F2_221", ]),
+                  data.frame(methode = "cellPCA (CLV-cellPCA-local)",  w = Wc_cell["F2_221", ]),
+                  data.frame(methode = "cellPCA (CLV-cellPCA-global)", w = Wc_glob["F2_221", ]))
+d_cel221$methode <- factor(d_cel221$methode,
+                           levels = c("WGCNA bicor", "cellPCA (CLV-cellPCA-local)", "cellPCA (CLV-cellPCA-global)"))
+ggplot(d_cel221, aes(w)) +
+  geom_histogram(bins = 40, fill = "grey50") +
+  facet_wrap(~ methode) +
+  labs(x = "Cell weight of mouse F2_221", y = "Number of genes")
+```
+
+## 7.5 F2_221 pèse-t-elle encore sur une composante latente ?
+
+Même calcul qu'en 5.2 pour CLV : dans chaque groupe, la composante latente est
+calculée sur les données pondérées (chaque souris multipliée par la racine de
+son poids dans ce groupe), et la contribution d'une souris est sa part de la
+variance de cette composante (moyenne : 1/135). Pour CLV-cellPCA local, la
+composante est celle de cellPCA ; pour CLV-cellPCA global, la 1re composante
+des données imputées.
+
+```{r contributions_ponderees}
+contributions <- function(part, W) {
+  C <- matrix(NA, nrow(X), K, dimnames = list(rownames(X), paste0("G", 1:K)))
+  for (g in 1:K) {
+    if (sum(part == g) == 0) next
+    Xg <- Xs[, part == g, drop = FALSE] * sqrt(W[, g])   # souris pondérées
+    C[, g] <- svd(Xg, nu = 1, nv = 0)$u[, 1]^2
+  }
+  C
+}
+en_matrice <- function(w) matrix(w, nrow(X), K)        # poids global -> tous les groupes
+
+C_loc  <- contributions(res_nos[["CLV-ROBPCA-local"]]$part, W_loc)
+C_glob <- contributions(res_nos[["CLV-ROBPCA-global"]]$part, en_matrice(res_nos[["CLV-ROBPCA-global"]]$poids))
+C_zk   <- contributions(res_nos[["CLV-Zk global"]]$part, en_matrice(res_nos[["CLV-Zk global"]]$poids))
+C_cell <- sweep(U_cell^2, 2, colSums(U_cell^2, na.rm = TRUE), "/")
+Xs_imp <- scale(fit_g$Ximp)
+C_cellg <- matrix(NA, nrow(X), K)
+for (g in 1:K) {
+  genes <- which(part_cell_global[col_ok] == g)
+  if (length(genes) >= 1)
+    C_cellg[, g] <- svd(Xs_imp[, genes, drop = FALSE], nu = 1, nv = 0)$u[, 1]^2
+}
+maxi <- function(C) round(apply(C, 1, max, na.rm = TRUE), 3)
+
+contrib <- data.frame(
+  souris = rownames(X), type_robpca = type_robpca,
+  CLV = round(contrib_max, 3),
+  RobCLV_local = maxi(C_loc), RobCLV_global = maxi(C_glob),
+  CLV_cellPCA_local = maxi(C_cell), CLV_cellPCA_global = maxi(C_cellg),
+  CLV_Zk_global = maxi(C_zk))
+
+kable(head(contrib[order(-contrib$CLV), ], 10), row.names = FALSE,
+      caption = "Contribution maximale à une composante latente (moyenne = 1/135)")
+# plus forte contribution d'une souris, toutes souris confondues
+sapply(contrib[, -(1:2)], max)
+```
+
+```{r contributions_graphe, fig.width=10, fig.height=3.8}
+top10 <- head(contrib[order(-contrib$CLV), ], 10)
+noms_contrib <- c(CLV = "CLV", RobCLV_local = "CLV-ROBPCA-local", RobCLV_global = "CLV-ROBPCA-global",
+                  CLV_cellPCA_local = "CLV-cellPCA-local",
+                  CLV_cellPCA_global = "CLV-cellPCA-global")   # [v6] sans CLV-Zk global
+d_contrib <- data.frame()
+for (cl in names(noms_contrib))
+  d_contrib <- rbind(d_contrib, data.frame(methode = noms_contrib[cl], souris = top10$souris,
+                                           contribution = top10[[cl]]))
+d_contrib$souris  <- factor(d_contrib$souris, levels = top10$souris)
+d_contrib$methode <- factor(d_contrib$methode, levels = noms_contrib)
+
+ggplot(d_contrib, aes(souris, contribution, fill = methode)) +
+  geom_col(position = "dodge") +
+  geom_hline(yintercept = 1 / nrow(X), linetype = "dashed") +
+  scale_fill_manual(values = c("CLV" = "black", "CLV-ROBPCA-local" = "blue",
+                               "CLV-ROBPCA-global" = "navy", "CLV-cellPCA-local" = "darkgreen",
+                               "CLV-cellPCA-global" = "green3")) +
+  scale_y_continuous(labels = function(v) paste0(100 * v, " %")) +
+  labs(x = NULL, y = "Largest contribution to a latent component", fill = NULL) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1), legend.position = "bottom")
+```
+
+## 7.6 Comparaison des partitions : retirer des souris atypiques ou des souris regular
+
+**Question.** Retirer F2_221 (ou toutes les souris atypiques de ROBPCA) change-t-il
+la partition des gènes **plus** que retirer des souris *regular* ? Si oui, la
+méthode était influencée par ces souris atypiques.
+
+**Deux tests**, pour chaque méthode :
+
+- **Test A, une souris.** On compare l'ARI (toutes les souris contre toutes
+  sauf F2_221) aux ARI obtenus en retirant, une à la fois, `N_REF` souris
+  *regular* tirées au hasard.
+- **Test B, groupe d'atypiques.** On compare l'ARI (toutes contre toutes sauf
+  les atypiques) aux ARI obtenus en retirant `N_REF` lots d'autant de souris
+  *regular*, tirés au hasard.
+
+**Conclusion statistique.** Sous l'hypothèse « les souris atypiques ne font pas
+plus bouger la partition que des souris regular », la p-valeur empirique est
+
+p = (1 + nombre de retraits regular dont l'ARI est ≤ celui des atypiques) / (N + 1).
+
+Une p-valeur ≤ 0,05 signifie que retirer les atypiques change la partition
+significativement plus que retirer des souris regular. La plus petite p-valeur
+possible est 1/(N + 1). Avec N = 19, elle vaut 0,05 : on ne pourrait conclure
+que si les atypiques font pire que **tous** les retraits regular. On prend
+**N = 50** : la plus petite p-valeur vaut 1/51 ≈ 0,02, et on conclut à 5 % si
+au plus un retrait regular fait aussi mal que les atypiques (p = 2/51 ≈ 0,04).
+
+**Temps de calcul.** Chaque méthode est relancée 2 + 2 × `N_REF` = 102 fois, en
+parallèle (`N_COEURS` cœurs). Les résultats sont **enregistrés** dans
+`application/resultats_foie_v3/`, un fichier par méthode : au knit suivant, ils
+sont relus au lieu d'être recalculés. Un fichier vide ou incomplet est ignoré et
+recalculé. Si un calcul parallèle échoue (cela arrive sur macOS avec certaines
+bibliothèques), les retraits manquants sont refaits un par un.
+
+```{r retraits_parametres}
+N_REF    <- 50   # retraits regular par test : p minimale = 1/51 ≈ 0,02
+N_COEURS <- max(1, parallel::detectCores() - 1)  # calcul en parallèle (macOS, Linux)
+DOSSIER_RES <- "application/resultats_foie_v7"   # [v7] propre à la v7
+# [v4] les méthodes non cellPCA ne changent pas : leurs fichiers v3 complets
+# sont relus (lecture seule) au lieu d'être recalculés
+DOSSIER_RES_V4 <- "application/resultats_foie_v4"   # [v5] relu seulement
+dir.create(DOSSIER_RES, showWarnings = FALSE)
+WGCNA::disableWGCNAThreads()   # pas de threads WGCNA dans les processus parallèles
+
+# Méthodes comparées : identifiant (nom du fichier) et fonction qui renvoie la
+# partition des gènes
+lancer <- function(id) function(Xm) { set.seed(SEED); run_methode(id, Xm, K, P)$part }
+partitionneurs <- list(
+  "WGCNA"              = list(id = "wgcna",          f = function(Xm) modules(Xm, "pearson")),
+  "WGCNA bicor"        = list(id = "wgcna_bicor",    f = function(Xm) modules(Xm, "bicor")),
+  "CLV"                = list(id = "clv",            f = lancer("clv")),
+  "CLV-ROBPCA-local"       = list(id = "robclv",         f = lancer("robclv")),
+  "CLV-ROBPCA-global"      = list(id = "robclv_global",  f = lancer("robclv_global")),
+  "CLV-cellPCA-local"  = list(id = "cellpca_local",  f = lancer("cellpca_local"),  na = TRUE),
+  "CLV-cellPCA-global" = list(id = "cellpca_global",  na = TRUE,
+                              f = function(Xm) as.integer(clv_cellpca_global(Xm)$clusters[2, ])),
+  "CLV-Zk global"      = list(id = "clv_zk_global",  f = lancer("clv_zk_global")))
+
+# Partitions sur toutes les souris (déjà calculées plus haut)
+part_toutes <- c(list("WGCNA" = part_wgcna, "WGCNA bicor" = part_wgcna_bicor),
+                 toutes_parts)
+
+# Les retraits : chaque élément est la liste des souris retirées
+souris_regular <- rownames(X)[type_robpca == "regular"]
+souris_atyp27  <- rownames(X)[type_robpca != "regular"]
+set.seed(SEED)
+souris_une <- sample(souris_regular, N_REF)                     # test A
+lots <- lapply(1:N_REF, function(i) sample(souris_regular, length(souris_atyp27)))  # test B
+
+retraits <- c(list(F2_221 = "F2_221", atypiques = souris_atyp27),
+              setNames(as.list(souris_une), paste0("une_", souris_une)),
+              setNames(lots, paste0("lot_", 1:N_REF)))
+c(souris_regular = length(souris_regular), atypiques = length(souris_atyp27),
+  retraits_par_methode = length(retraits))
+```
+
+```{r retraits_calcul}
+ari_retraits <- list()
+for (m in names(partitionneurs)) {
+  fichier <- file.path(DOSSIER_RES, paste0("retraits_", partitionneurs[[m]]$id,
+                                           "_ref", N_REF, ".rds"))
+  # [v4] méthode sans NA : fichier v3 relu s'il n'y a pas encore de fichier v4
+  # (on n'écrit jamais dans le dossier v3 : les résultats vont dans fichier)
+  # [v5] mêmes calculs qu'en v4 : fichier v4 relu s'il n'y a pas de fichier v5
+  fichier_v4 <- file.path(DOSSIER_RES_V4, basename(fichier))
+  fichier_lu <- if (!file.exists(fichier) && file.exists(fichier_v4)) fichier_v4 else fichier
+  # un fichier n'est réutilisé que s'il est complet
+  if (file.exists(fichier_lu)) {
+    a <- readRDS(fichier_lu)
+    if (is.numeric(a) && length(a) == length(retraits) && all(is.finite(a))) {
+      ari_retraits[[m]] <- a; next
+    }
+    message(m, " : fichier incomplet, recalcul")
+  }
+  t0 <- Sys.time()
+  calcul <- function(r) {
+    garder <- !(rownames(X) %in% r)
+    Xm <- if (isTRUE(partitionneurs[[m]]$na)) X_na else X   # [v4]
+    safe_ari(part_toutes[[m]], partitionneurs[[m]]$f(Xm[garder, ]))
+  }
+  ari <- parallel::mclapply(retraits, function(r) tryCatch(calcul(r), error = function(e) NA_real_),
+                            mc.cores = N_COEURS)
+  # retraits perdus par le calcul parallèle : refaits un par un
+  manquants <- which(sapply(ari, function(v) !is.numeric(v) || length(v) != 1 || !is.finite(v)))
+  if (length(manquants)) {
+    message(m, " : ", length(manquants), " retraits refaits sans parallélisme")
+    ari[manquants] <- lapply(retraits[manquants], calcul)
+  }
+  ari_retraits[[m]] <- setNames(unlist(ari), names(retraits))
+  saveRDS(ari_retraits[[m]], fichier)
+  cat(m, ":", round(difftime(Sys.time(), t0, units = "mins"), 1), "min\n")
+}
+```
+
+```{r retraits_tests}
+tests <- data.frame()
+for (m in names(ari_retraits)) {
+  a      <- ari_retraits[[m]]
+  ref_A  <- a[startsWith(names(a), "une_")]
+  ref_B  <- a[startsWith(names(a), "lot_")]
+  tests <- rbind(tests, data.frame(
+    methode             = m,
+    ARI_sans_F2_221     = round(a["F2_221"], 3),
+    mediane_une_regular = round(median(ref_A), 3),
+    p_test_A            = round((1 + sum(ref_A <= a["F2_221"])) / (length(ref_A) + 1), 3),
+    ARI_sans_27_atyp    = round(a["atypiques"], 3),
+    mediane_27_regular  = round(median(ref_B), 3),
+    p_test_B            = round((1 + sum(ref_B <= a["atypiques"])) / (length(ref_B) + 1), 3),
+    row.names = NULL))
+}
+kable(tests, caption = paste("Test A :", N_REF, "retraits d'une souris regular.",
+                             "Test B :", N_REF, "lots de", length(souris_atyp27), "souris regular."))
+```
+
+```{r retraits_graphe, fig.width=9, fig.height=4.5}
+d_ref <- data.frame(); d_obs <- data.frame()
+meth_fig <- setdiff(names(ari_retraits), "CLV-Zk global")   # [v6] sans CLV-Zk global
+for (m in meth_fig) {
+  a <- ari_retraits[[m]]
+  d_ref <- rbind(d_ref,
+    data.frame(methode = m, test = "One mouse removed", ari = a[startsWith(names(a), "une_")]),
+    data.frame(methode = m, test = "Atypical mice removed",   ari = a[startsWith(names(a), "lot_")]))
+  d_obs <- rbind(d_obs,
+    data.frame(methode = m, test = "One mouse removed", ari = a["F2_221"]),
+    data.frame(methode = m, test = "Atypical mice removed",   ari = a["atypiques"]))
+}
+for (v in c("d_ref", "d_obs")) {
+  d <- get(v)
+  d$methode <- factor(d$methode, levels = meth_fig)
+  d$test    <- factor(d$test, levels = c("One mouse removed", "Atypical mice removed"))
+  assign(v, d)
+}
+
+ggplot(d_ref, aes(methode, ari)) +
+  geom_boxplot(outlier.shape = NA, fill = "white") +
+  geom_jitter(width = 0.15, size = 0.6, colour = "grey60") +
+  geom_point(data = d_obs, shape = 17, size = 2.5, colour = "black") +
+  facet_wrap(~ test) +
+  labs(x = NULL, y = "ARI with the partition on all mice") +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+Lecture de la figure : chaque boîte montre les ARI obtenus en retirant des
+souris *regular* (points gris) ; le triangle noir est l'ARI obtenu en retirant
+F2_221 (à gauche) ou toutes les souris atypiques (à droite). Un triangle sous la
+boîte, avec une p-valeur < 0,05 dans le tableau, signifie que les atypiques
+font bouger la partition plus que des souris regular.
+
+## 7.7 Composition des groupes de gènes et modules WGCNA
+
+**[v7]** Quels gènes sont regroupés ensemble, et les groupes ressemblent-ils aux
+modules de WGCNA (Pearson) ? Les partitions sont enregistrées dans
+`application/resultats_foie_v7/partitions_genes.csv` (une ligne par gène, une
+colonne par méthode). Les comparaisons portent sur les gènes que WGCNA classe
+dans un module (hors grey).
+
+```{r composition_sauvegarde}
+DOSSIER_PART <- file.path("application", "resultats_foie_v7")
+dir.create(DOSSIER_PART, showWarnings = FALSE)
+parts_v7 <- toutes_parts[names(toutes_parts) != "CLV-Zk global"]
+ordre_meth <- c("CLV", "CLV-ROBPCA-local", "CLV-ROBPCA-global",
+                "CLV-cellPCA-local", "CLV-cellPCA-global")
+parts_v7 <- parts_v7[ordre_meth]
+
+tab_genes <- data.frame(gene = colnames(X),
+                        symbole = brut$gene_symbol[match(colnames(X), brut$substanceBXH)],
+                        WGCNA = part_wgcna,
+                        WGCNA_bicor = part_wgcna_bicor,
+                        as.data.frame(parts_v7, check.names = FALSE),
+                        check.names = FALSE)
+write.csv(tab_genes, file.path(DOSSIER_PART, "partitions_genes.csv"), row.names = FALSE)
+saveRDS(tab_genes, file.path(DOSSIER_PART, "partitions_genes.rds"))
+head(tab_genes)
+```
+
+Taille des groupes de chaque méthode (triées par ordre décroissant).
+
+```{r composition_tailles}
+tailles <- sapply(c(list(WGCNA = part_wgcna[hors_grey]),
+                    lapply(parts_v7, function(p) p[hors_grey])),
+                  function(p) sort(as.vector(table(p[p != 0])), decreasing = TRUE)[1:K])
+kable(tailles, caption = "Tailles des groupes (gènes hors grey), du plus grand au plus petit")
+```
+
+Accord global avec WGCNA : ARI et NMI. Correspondance module par module : pour
+chaque module WGCNA, le groupe qui en contient le plus de gènes, la part du
+module dans ce groupe, la part du groupe venant du module, et l'indice de
+Jaccard (gènes communs / gènes de l'union). Un module est « retrouvé » si
+Jaccard ≥ 0,5.
+
+```{r composition_correspondance}
+nmi <- function(a, b) {
+  t <- table(a, b) / length(a); pa <- rowSums(t); pb <- colSums(t)
+  e <- outer(pa, pb); ok <- t > 0
+  sum(t[ok] * log(t[ok] / e[ok])) / sqrt(sum(-pa * log(pa)) * sum(-pb * log(pb)))
+}
+correspondance <- function(p, ref) {
+  do.call(rbind, lapply(sort(unique(ref)), function(m) {
+    dans <- ref == m
+    tab  <- table(p[dans])
+    g    <- as.integer(names(tab)[which.max(tab)])
+    n_mg <- max(tab); n_g <- sum(p == g)
+    data.frame(module = m, taille = sum(dans), groupe = g,
+               part_module = round(n_mg / sum(dans), 2),
+               part_groupe = round(n_mg / n_g, 2),
+               jaccard     = round(n_mg / (sum(dans) + n_g - n_mg), 2))
+  }))
+}
+ref <- part_wgcna[hors_grey]
+corr_v7 <- lapply(parts_v7, function(p) correspondance(p[hors_grey], ref))
+
+resume_v7 <- data.frame(
+  methode            = names(parts_v7),
+  ARI_vs_WGCNA       = round(sapply(parts_v7, function(p) safe_ari(p[hors_grey], ref)), 3),
+  NMI_vs_WGCNA       = round(sapply(parts_v7, function(p) nmi(p[hors_grey], ref)), 3),
+  modules_retrouves  = sapply(corr_v7, function(d) sum(d$jaccard >= 0.5)),
+  jaccard_median     = sapply(corr_v7, function(d) median(d$jaccard)),
+  row.names = NULL)
+kable(resume_v7, caption = "Accord avec les 19 modules WGCNA")
+write.csv(resume_v7, file.path(DOSSIER_PART, "resume_vs_wgcna.csv"), row.names = FALSE)
+
+for (m in names(corr_v7)) {
+  print(kable(corr_v7[[m]], caption = paste("Correspondance module WGCNA / groupe :", m)))
+  write.csv(corr_v7[[m]], file.path(DOSSIER_PART,
+            paste0("correspondance_", gsub("[^A-Za-z]", "_", m), ".csv")), row.names = FALSE)
+}
+
+# Jaccard module par module, toutes méthodes
+jac <- sapply(corr_v7, function(d) d$jaccard)
+rownames(jac) <- paste0("M", corr_v7[[1]]$module, " (", corr_v7[[1]]$taille, ")")
+kable(jac, caption = "Indice de Jaccard entre chaque module WGCNA et son meilleur groupe")
+```
+
+Carte de composition : pour chaque méthode, part des gènes de chaque module
+WGCNA (lignes) qui tombe dans chaque groupe (colonnes). Les groupes sont
+rangés selon leur module dominant : un module retrouvé tel quel donne une case
+noire sur la diagonale ; un module coupé donne plusieurs cases grises sur sa
+ligne.
+
+```{r composition_carte, fig.width=12, fig.height=4.2}
+carte_compo <- function(meths) {
+  d <- do.call(rbind, lapply(meths, function(m) {
+    tab <- prop.table(table(ref, parts_v7[[m]][hors_grey]), 1)
+    ordre <- order(apply(tab, 2, which.max), -apply(tab, 2, max))
+    tab <- tab[, ordre, drop = FALSE]
+    data.frame(methode = m,
+               module  = rep(paste0("M", rownames(tab)), ncol(tab)),
+               groupe  = rep(seq_len(ncol(tab)), each = nrow(tab)),
+               part    = as.vector(tab))
+  }))
+  d$methode <- factor(d$methode, levels = meths)
+  d$module  <- factor(d$module, levels = rev(paste0("M", sort(unique(ref)))))
+  ggplot(d, aes(factor(groupe), module, fill = part)) +
+    geom_tile() +
+    scale_fill_gradient(low = "white", high = "black", limits = c(0, 1)) +
+    facet_wrap(~ methode, nrow = 1) +
+    labs(x = "Clusters of genes (sorted by dominant WGCNA module)",
+         y = "WGCNA module", fill = "Share of\nthe module") +
+    theme(axis.text.x = element_blank(), axis.ticks.x = element_blank(),
+          panel.grid = element_blank())
+}
+carte_compo(c("CLV", "CLV-ROBPCA-local", "CLV-cellPCA-global"))
+```
+
+Même carte pour les cinq méthodes.
+
+```{r composition_carte_toutes, fig.width=16, fig.height=4.2}
+carte_compo(names(parts_v7))
+```
+
+# 8. Références
+
+- Ghazalpour A. et al. (2006). Integrating genetic and network analysis to
+  characterize genes related to mouse weight. *PLoS Genetics* 2(8): e130.
+- Langfelder P., Horvath S. (2008). WGCNA: an R package for weighted correlation
+  network analysis. *BMC Bioinformatics* 9: 559.
+- Langfelder P., Horvath S. *Tutorials for the WGCNA package for R. I. Network
+  analysis of liver expression data in female mice.*
+- Horvath S. (2011). *Weighted Network Analysis: Applications in Genomics and
+  Systems Biology*. Springer, chapitre 12.
+- Langfelder P., Horvath S. (2012). Fast R functions for robust correlations and
+  hierarchical clustering. *Journal of Statistical Software* 46(11). (bicor)
+- Hubert M., Rousseeuw P. J., Vanden Branden K. (2005). ROBPCA: a new approach to
+  robust principal component analysis. *Technometrics* 47(1).
+
+```{r session}
+sessionInfo()
+```

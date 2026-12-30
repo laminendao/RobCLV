@@ -1,0 +1,25 @@
+.Rhistory
+.RData
+.Rproj.user/
+*.Rproj
+.DS_Store
+*.html
+*_cache/
+*_files/
+*.knit.md
+# Données WGCNA, à télécharger à part (voir README)
+application/data_wgcna/
+# Sorties régénérées par les Rmd
+simulations/resultats/tables_papier_v2/
+application/resultats_foie_v8/
+application/figures_foie_v7/
+simulations/resultats/images_papier_v2/*
+!simulations/resultats/images_papier_v2/box_gamma_casewise.pdf
+!simulations/resultats/images_papier_v2/box_gamma_cellwise.pdf
+!simulations/resultats/images_papier_v2/box_taux_casewise.pdf
+!simulations/resultats/images_papier_v2/box_taux_cellwise.pdf
+!simulations/resultats/images_papier_v2/fig2_carte_od_sd.pdf
+!simulations/resultats/images_papier_v2/courbe_taux_cas_g2.pdf
+!simulations/resultats/images_papier_v2/courbe_taux_cas_g4.pdf
+application/resultats_foie_v7/*
+!application/resultats_foie_v7/partitions_genes.csv

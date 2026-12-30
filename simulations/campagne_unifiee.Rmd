@@ -1,0 +1,291 @@
+---
+title: "Campagne unifiée RobCLV : plan du papier, 10 méthodes"
+author: "Lamine NDAO"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+# Tous les chemins sont relatifs à la racine du dépôt RobCLV/ (knit depuis
+# simulations/, ou chunks lancés depuis la racine)
+racine <- if (file.exists("setup.R")) getwd() else normalizePath("..")
+knitr::opts_knit$set(root.dir = racine)
+```
+
+# Packages et fonctions
+
+Le code de la méthode est dans `R/` (chargé par `setup.R`), celui de la campagne dans
+`simulations/simulation_functions.R` ; ce document ne fait que les appeler.
+
+```{r libs}
+library(ggplot2)
+library(dplyr)
+library(tidyr)
+library(knitr)
+
+source("setup.R")                              # ou library(RobCLV) une fois le package installé
+source("simulations/simulation_functions.R")
+env_v70 <- charger_moteurs()                   # moteur v7.0, pour CLV-cellPCA-global
+```
+
+# Paramètres
+
+```{r params}
+# --- Plan du papier -------------------------------------------------------------
+CAS_RUN    <- 1:8               # c(1) et N_REP <- 2 pour un test rapide
+N_REP      <- 100
+CROISE     <- TRUE                        # [25/12/2026] TRUE : plan factoriel complet taux x gamma (tau à gamma = 2 et 4)
+TAUX       <- c(0.05, 0.10, 0.15, 0.20)   # axe taux, à GAMMA_TAUX
+GAMMAS     <- c(2, 4, 6)                  # axe gamma, à FRAC_REF
+GAMMAS_EXT <- c(8, 10, 12)                # extension à FRAC_REF (tableau 10, figure 11)
+GAMMA_REF  <- 6                           # point de référence (ablation, poids,
+FRAC_REF   <- 0.10                        #   casewise vmax)
+N_REP_VMAX <- 10                          # casewise vmax : ablation seule, hors boucle des N_REP
+GAMMA_TAUX <- 6                           # gamma des tableaux 8-9 et figures 7-10
+
+# --- Méthodes (retirer un identifiant pour l'exclure) --------------------------
+# [23/12/2026] clv_zscore et clv_zk_global retirés, clv_biweight ajouté
+METHODES <- c("clv", "clv_rangs", "clv_huber", "clv_biweight",
+              "robclv", "robclv_od", "robclv_sd", "robclv_global",
+              "cellpca_local", "cellpca_global")
+
+P <- params_defaut()
+P$alpha      <- 0.80      # PcaHubert / covMcd, rupture ~ 20 %
+P$nstart_clv <- 20        # multistart des CLV de référence
+P$huber_c    <- 1.345     # constante de Huber
+P$k_cell     <- 1         # cellPCA par cluster
+
+# --- Exécution ------------------------------------------------------------------
+N_COEURS    <- max(1, parallel::detectCores() - 1)
+LANCER      <- TRUE      # FALSE : relit les résultats du papier (simulations/resultats/resultats_papier.rds)
+                          # TRUE  : relance la campagne (long ! pour un test : CAS_RUN <- 1, N_REP <- 2)
+DOSSIER     <- "simulations/resultats"
+RDS_OUT     <- file.path(DOSSIER, "resultats_nouveaux.rds")
+# méthodes ajoutées après coup (ex. clv_biweight) : calculées sur les mêmes jeux
+# dans un fichier à part, sans toucher RDS_OUT, puis fusionnées à la lecture
+RDS_COMPL   <- sub("\\.rds$", "_complement.rds", RDS_OUT)
+# figures et tables séparées selon le mode : une relance n'écrase pas celles du papier
+DOSSIER_IMG <- file.path(DOSSIER, if (LANCER) "images_nouveaux" else "images")
+DOSSIER_TEX <- file.path(DOSSIER, if (LANCER) "tables_nouveaux" else "tables")
+dir.create(DOSSIER_IMG, recursive = TRUE, showWarnings = FALSE)
+dir.create(DOSSIER_TEX, recursive = TRUE, showWarnings = FALSE)
+options(clv.titre_fichier = FALSE)  # figures sans titre ni sous-titre (la caption LaTeX les remplace)
+
+# --- Diagnostics --------------------------------------------------------------
+CAS_DIAG <- c(1, 4, 7)
+
+# Les 8 jeux de référence
+FICHIERS_CAS <- sprintf("data/cas%02d.RData", 1:8)
+```
+
+# Données
+
+```{r donnees}
+jeux <- charger_jeux(FICHIERS_CAS)
+data.frame(cas = LABELS_CAS_C, K = K_CAS,
+           n = sapply(jeux, function(d) nrow(d$Xs[[1]])),
+           p = sapply(jeux, function(d) ncol(d$Xs[[1]])),
+           n_rep_dispo = sapply(jeux, function(d) length(d$Xs))) %>% kable()
+```
+
+# Plan de simulation
+
+```{r plan}
+plan <- construire_plan(cas = CAS_RUN, n_rep = N_REP, taux = TAUX,
+                        gammas_croises = GAMMAS, gammas_ext = GAMMAS_EXT,
+                        frac_ext = FRAC_REF, gamma_ref = GAMMA_REF, frac_ref = FRAC_REF,
+                        croise = CROISE, gamma_taux = GAMMA_TAUX, n_rep_ref = N_REP_VMAX)
+table(plan$plan, plan$condition) %>% kable(caption = "Nombre de jeux par plan et condition")
+```
+
+```{r estimation_duree, eval=LANCER}
+estimer_duree(plan, jeux, METHODES, P, env_v70, cas_test = 1, n_coeurs = N_COEURS) %>%
+  kable(caption = "Estimation du temps de calcul (heures, compte tenu des cœurs)")
+```
+
+# Diagnostics préalables (figures 2 à 4)
+
+```{r controle_masques}
+controle_masques(jeux, FRAC_REF, GAMMA_REF) %>%
+  kable(caption = "Taux de cellules et de lignes contaminées (cas 1, réplication 1)")
+```
+
+```{r controle_severite}
+controle_severite(jeux, FRAC_REF, GAMMA_REF) %>%
+  kable(caption = "Sévérité effective : déplacement par variable et corrélations intra / inter-blocs")
+```
+
+```{r fig2_carte_od_sd, fig.width=7, fig.height=7}
+dc <- donnees_carte_od_sd(jeux, CAS_DIAG, FRAC_REF, GAMMA_REF, P$alpha)
+sauver_fig(fig_carte_od_sd(dc), "fig2_carte_od_sd", DOSSIER_IMG, 7, 7)
+```
+
+```{r quadrants}
+table_quadrants(dc) %>% kable(caption = "Lignes contaminées dans la typologie de Hubert")
+```
+
+```{r fig3_cercle, fig.width=7, fig.height=7.5}
+sauver_fig(fig_cercle(jeux, CAS_DIAG, FRAC_REF, GAMMA_REF), "fig3_cercle_acp",
+           DOSSIER_IMG, 7, 7.5)
+```
+
+```{r fig4_nuages, fig.width=7, fig.height=7}
+sauver_fig(fig_nuage(jeux, CAS_DIAG, FRAC_REF, GAMMA_REF, "first"), "fig4_nuage_first",
+           DOSSIER_IMG, 7, 7)
+sauver_fig(fig_nuage(jeux, CAS_DIAG, FRAC_REF, GAMMA_REF, "last"), "nuage_last",
+           DOSSIER_IMG, 7, 7)
+```
+
+# Campagne
+
+Reprise automatique : les jeux déjà présents dans `RDS_OUT` sont sautés.
+
+```{r campagne, eval=LANCER}
+res <- executer_campagne(plan, jeux, METHODES, P, env_v70, rds_out = RDS_OUT,
+                         n_coeurs = N_COEURS)
+# Méthodes absentes de RDS_OUT (ajoutées après la campagne) : mêmes jeux, mêmes
+# graines de contamination, résultats dans RDS_COMPL
+manquantes <- setdiff(METHODES, unique(readRDS(RDS_OUT)$partition$methode))
+if (length(manquantes) > 0) {
+  cat("Complément :", paste(manquantes, collapse = ", "), "\n")
+  executer_campagne(plan, jeux, manquantes, P, env_v70, rds_out = RDS_COMPL,
+                    n_coeurs = N_COEURS)
+}
+```
+
+```{r lecture}
+res_tout <- readRDS(RDS_OUT)
+if (file.exists(RDS_COMPL)) {
+  rc <- readRDS(RDS_COMPL)
+  res_tout$partition <- rbind(res_tout$partition, rc$partition)
+  res_tout$poids     <- rbind(res_tout$poids, rc$poids)
+}
+# seules les méthodes de METHODES sont analysées (clv_zscore, clv_zk_global écartées)
+res_tout$partition <- res_tout$partition[res_tout$partition$methode %in% METHODES, ]
+if (!is.null(res_tout$poids))
+  res_tout$poids <- res_tout$poids[res_tout$poids$methode %in% METHODES, ]
+R <- preparer_resultats(res_tout, plan)   # seulement les jeux du plan
+d <- R$partition
+p <- R$poids
+```
+
+# Contrôles
+
+```{r completude}
+controle_completude(d) %>% kable(caption = "Résultats par plan, condition et méthode (n, NA)")
+```
+
+```{r echecs}
+d %>% filter(echec | init_ok %in% FALSE) %>%
+  count(label, condition, echec, init_ok, erreur) %>%
+  kable(caption = "Échecs et initialisations robustes ratées")
+```
+
+# Tableaux du papier
+
+Chaque tableau est affiché ici et enregistré en LaTeX (booktabs, meilleure valeur en gras)
+dans `DOSSIER_TEX`.
+
+```{r tableaux, results="asis"}
+tableaux <- list(
+  tab2_ablation    = list(tab_ablation(d, format = "latex"), tab_ablation(d, format = "html"),
+                          "Mean ARI by weighting distance and condition at the reference point"),
+  tab3_poids       = list(tab_poids(p, format = "latex"), tab_poids(p, format = "html"),
+                          "Weight level diagnostics at the reference point"),
+  tab4_propre      = list(tab_propre(d, format = "latex"), tab_propre(d, format = "html"),
+                          "Mean ARI on clean data (gamma = 0)"),
+  tab5_ari_gamma   = list(tab_gamma(d, "ARI", FRAC_REF, GAMMAS, format = "latex"),
+                          tab_gamma(d, "ARI", FRAC_REF, GAMMAS, format = "html"),
+                          "Mean ARI (sd) by method, regime and gamma"),
+  tab6_nmi_gamma   = list(tab_gamma(d, "NMI", FRAC_REF, GAMMAS, format = "latex"),
+                          tab_gamma(d, "NMI", FRAC_REF, GAMMAS, format = "html"),
+                          "Mean NMI (sd) by method, regime and gamma"),
+  tab7_degradation = list(tab_degradation(d, "ARI", FRAC_REF, GAMMAS, format = "latex"),
+                          tab_degradation(d, "ARI", FRAC_REF, GAMMAS, format = "html"),
+                          "ARI degradation (contaminated minus clean)"),
+  tab8_ari_taux    = list(tab_taux(d, "ARI", GAMMA_TAUX, TAUX, format = "latex"),
+                          tab_taux(d, "ARI", GAMMA_TAUX, TAUX, format = "html"),
+                          "Mean ARI (sd) by method, regime and rate"),
+  tab9_nmi_taux    = list(tab_taux(d, "NMI", GAMMA_TAUX, TAUX, format = "latex"),
+                          tab_taux(d, "NMI", GAMMA_TAUX, TAUX, format = "html"),
+                          "Mean NMI (sd) by method, regime and rate"),
+  tab10_cellpca    = list(tab_cellpca_robclv(d, "ARI", FRAC_REF, format = "latex"),
+                          tab_cellpca_robclv(d, "ARI", FRAC_REF, format = "html"),
+                          "Mean ARI (sd), CLV-cellPCA vs RobCLV, by regime and gamma"))
+for (nm in names(tableaux)) {
+  tb <- tableaux[[nm]]
+  writeLines(as.character(kable_papier(tb[[1]], tb[[3]], "latex")),
+             file.path(DOSSIER_TEX, paste0(nm, ".tex")))
+  cat("\n\n### ", nm, "\n\n", sep = "")
+  print(kable_papier(tb[[2]], tb[[3]], "html"))
+}
+```
+
+# Figures 5 et 6 : diagnostic des poids
+
+```{r fig5_fig6, fig.width=7, fig.height=3.4}
+sauver_fig(fig_auc(p), "fig5_auc", DOSSIER_IMG, 7, 3.2)
+sauver_fig(fig_poids_moyens(p), "fig6_poids_moyens", DOSSIER_IMG, 7, 3.4)
+```
+
+```{r ablation, fig.width=7, fig.height=3}
+for (cn in LIST_CONDITION)
+  sauver_fig(fig_ablation(d, cn), paste0("abl_ari_", gsub(" ", "_", cn)),
+             DOSSIER_IMG, 7, 3)
+```
+
+# Figures 7 à 10 : effet du taux (gamma = GAMMA_TAUX)
+
+```{r fig7_fig10, fig.width=7, fig.height=9}
+sauver_fig(fig_box_cas_taux(d, "casewise vmin", GAMMA_TAUX, TAUX, "ARI"),
+           "fig7_ari_taux_casewise", DOSSIER_IMG, 7, 9)
+sauver_fig(fig_box_cas_taux(d, "cellwise", GAMMA_TAUX, TAUX, "ARI"),
+           "fig8_ari_taux_cellwise", DOSSIER_IMG, 7, 9)
+sauver_fig(fig_box_cas_taux(d, "casewise vmin", GAMMA_TAUX, TAUX, "NMI"),
+           "fig9_nmi_taux_casewise", DOSSIER_IMG, 7, 9)
+sauver_fig(fig_box_cas_taux(d, "cellwise", GAMMA_TAUX, TAUX, "NMI"),
+           "fig10_nmi_taux_cellwise", DOSSIER_IMG, 7, 9)
+```
+
+# Figure 11 : CLV-cellPCA contre RobCLV selon gamma
+
+```{r fig11, fig.width=7, fig.height=3}
+sauver_fig(fig_cellpca_robclv(d, FRAC_REF), "fig11_cellpca_robclv", DOSSIER_IMG, 7, 3)
+```
+
+# Figures complémentaires
+
+```{r courbes, fig.width=7, fig.height=3.2}
+sauver_fig(fig_courbe(d, "gamma", fixe = FRAC_REF), "courbe_gamma_ari", DOSSIER_IMG, 7, 3.2)
+sauver_fig(fig_courbe(d[d$gamma <= 6, ], "gamma", fixe = FRAC_REF), "courbe_gamma_ari_6", DOSSIER_IMG, 7, 3.2)
+sauver_fig(fig_courbe(d, "frac", fixe = GAMMA_TAUX, alpha_mcd = P$alpha),
+           "courbe_taux_ari", DOSSIER_IMG, 7, 3.2)
+sauver_fig(fig_auc_courbe(p, "gamma", fixe = FRAC_REF), "auc_gamma", DOSSIER_IMG, 7, 3)
+sauver_fig(fig_auc_courbe(p, "frac", fixe = GAMMA_TAUX), "auc_taux", DOSSIER_IMG, 7, 3)
+```
+
+```{r box_ref, fig.width=7, fig.height=3.5}
+sauver_fig(fig_boxplot_ref(d), "box_ref", DOSSIER_IMG, 7, 3.5)
+sauver_fig(fig_delta(deltas_apparies(d, ref = "robclv")), "delta_vs_robclv",
+           DOSSIER_IMG, 7, 3.5)
+```
+
+# Mécanisme vmin : critère contre qualité de partition
+
+Rapport supérieur à 1 avec un ARI faible : le critère préfère une partition fausse à la vraie.
+
+```{r critere_vmin, fig.width=7, fig.height=3}
+sauver_fig(fig_critere_ari(d, "casewise vmin"), "critere_ari_vmin", DOSSIER_IMG, 7, 3)
+```
+
+```{r critere_table}
+d %>% filter(abs(frac - FRAC_REF) < 1e-9, condition == "casewise vmin",
+             methode %in% c("clv", "robclv", "robclv_global")) %>%
+  group_by(label, gamma) %>%
+  summarise(ARI = round(mean(ARI, na.rm = TRUE), 3),
+            ratio_crit = round(mean(ratio_crit, na.rm = TRUE), 3),
+            p_crit_prefere_faux = round(mean(ratio_crit > 1 & ARI < 0.999, na.rm = TRUE), 3),
+            .groups = "drop") %>%
+  kable(caption = "Critère de la partition trouvée rapporté à celui de la vraie partition")
+```
