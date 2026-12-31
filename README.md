@@ -2,9 +2,9 @@
 
 Code, simulated data and results for the paper
 
-> M. L. Ndao, T. Sarré, N. Niang, G. Saporta. *Robust Clustering of Variables around Latent Components*. Submitted to the *Journal of Multivariate Analysis*.
+> M. L. Ndao, T. Sarré, N. Niang, G. Saporta. *Robust Clustering of Variables around Latent Components*. Submitted to *Statistical Papers*.
 
-The Supplementary Material of the paper is `supplementary.pdf`.
+The Supplementary Material of the paper (Online Resource 1) is `supplementary.pdf`.
 
 CLV (Clustering of Variables around Latent Components, Vigneau & Qannari 2003) groups variables into clusters, each summarised by a latent component, the first principal component of its variables. Its criterion relies on Pearson correlations and is sensitive to outliers. This repository implements the robust versions of CLV studied in the paper:
 
@@ -92,4 +92,4 @@ All `.Rmd` files are knitted from the root of the repository (or from their own 
 
 ## Contact
 
-Mouhamadou Lamine Ndao, CEDRIC, CNAM, Paris (mouhamaou.ndao@lecnam.net).
+Mouhamadou Lamine Ndao, CEDRIC, CNAM, Paris (mouhamadou.ndao@lecnam.net).
